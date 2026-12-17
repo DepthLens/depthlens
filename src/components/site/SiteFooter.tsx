@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Mail, Headset } from "lucide-react";
+import type { CSSProperties } from "react";
 
 export const CONTACT_EMAIL = "depthlens.coy@gmail.com";
 export const WHATSAPP_DISPLAY = "+92 319 5066209";
@@ -19,7 +20,7 @@ export function SiteFooter({ logoUrl, onOpenTool }: { logoUrl: string; onOpenToo
   return (
     <footer className="lp3-footer relative z-10">
       <div className="lp3-wrap site-foot-grid grid gap-10 py-12 md:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1.2fr] lg:gap-8">
-        <div>
+        <div data-reveal>
           <div className="flex items-center gap-2.5">
             <span className="s-logo rounded-md"><img src={logoUrl} alt="" className="size-7 rounded-md" /></span>
             <span className="text-[15px] font-semibold tracking-tight">Depth<span className="s-gold">Lens</span></span>
@@ -27,7 +28,7 @@ export function SiteFooter({ logoUrl, onOpenTool }: { logoUrl: string; onOpenToo
           <p className="s-muted mt-4 max-w-xs text-sm leading-relaxed">Order flow and depth tools for Binance USDT-M futures, in your browser.</p>
         </div>
 
-        <nav aria-label="Tools">
+        <nav aria-label="Tools" data-reveal style={{ "--i": 1 } as CSSProperties}>
           <h3 className="lp3-fhead">Tools</h3>
           <ul className="mt-4 space-y-2.5">
             {TOOL_LINKS.map(([label, tool]) => (
@@ -36,7 +37,7 @@ export function SiteFooter({ logoUrl, onOpenTool }: { logoUrl: string; onOpenToo
           </ul>
         </nav>
 
-        <nav aria-label="Account">
+        <nav aria-label="Account" data-reveal style={{ "--i": 2 } as CSSProperties}>
           <h3 className="lp3-fhead">Account</h3>
           <ul className="mt-4 space-y-2.5">
             <li><Link to="/terminal" className={linkCls}>Crypto Futures Terminal</Link></li>
@@ -46,7 +47,7 @@ export function SiteFooter({ logoUrl, onOpenTool }: { logoUrl: string; onOpenToo
           </ul>
         </nav>
 
-        <div>
+        <div data-reveal style={{ "--i": 3 } as CSSProperties}>
           <h3 className="lp3-fhead">Contact &amp; support</h3>
           <ul className="mt-4 space-y-2.5">
             <li><a href={`mailto:${CONTACT_EMAIL}`} className={`${linkCls} inline-flex items-center gap-2`}><Mail className="size-4 shrink-0" aria-hidden />{CONTACT_EMAIL}</a></li>

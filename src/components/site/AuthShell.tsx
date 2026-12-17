@@ -18,12 +18,12 @@ export function AuthFrame({ children, previews = false }: { children: React.Reac
       </header>
       {previews ? (
         <main className="au-split flex-1">
-          <div className="au-form-col"><div className="au-card s-rise">{children}</div></div>
+          <div className="au-form-col"><div className="au-card au-enter">{children}</div></div>
           <aside className="au-side"><AuthFlowPanel /></aside>
         </main>
       ) : (
         <main className="flex flex-1 items-start justify-center px-4 py-12 sm:items-center">
-          <div className="au-card au-card-boxed s-rise">{children}</div>
+          <div className="au-card au-card-boxed au-enter">{children}</div>
         </main>
       )}
     </div>

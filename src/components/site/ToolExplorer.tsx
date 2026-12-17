@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { MiniClip } from './MiniClip';
 import { TOOL_ICONS } from './ToolIcons';
@@ -40,16 +40,18 @@ export function ToolExplorer({ tools, suites, tags, onOpen }: { tools: ToolInfo[
             </ul>
           </div>))}
       </nav>
-      <section id="lp3-xpanel" aria-live="polite" aria-label={`${t.name} details`} className="lp3-xpanel">
-        <MiniClip key={t.kind} kind={t.kind} label={t.name} />
-        <div className="lp3-xbody">
-          <div>
-            <p className="lp3-xmeta">{Icon && <Icon className="size-4" />}<span>{String(index + 1).padStart(2, '0')}</span>{t.name}</p>
-            <h3 className="lp3-xtitle">{t.title}</h3>
-            <p className="lp3-xtext">{t.text}</p>
-            <button type="button" onClick={() => onOpen(t.tool)} className="lp3-textlink mt-5">Open {t.name} in the terminal <ArrowRight className="size-4" aria-hidden /></button>
+      <section id="lp3-xpanel" aria-label={`${t.name} details`} className="lp3-xpanel">
+        <div key={t.kind} className="lp3-xfade">
+          <MiniClip kind={t.kind} label={t.name} />
+          <div className="lp3-xbody">
+            <div>
+              <p className="lp3-xmeta">{Icon && <Icon className="size-4" />}<span>{String(index + 1).padStart(2, '0')}</span>{t.name}</p>
+              <h3 className="lp3-xtitle">{t.title}</h3>
+              <p className="lp3-xtext">{t.text}</p>
+              <button type="button" onClick={() => onOpen(t.tool)} className="lp3-textlink mt-5">Open {t.name} in the terminal <ArrowRight className="size-4" aria-hidden /></button>
+            </div>
+            <ul className="lp3-xlist">{t.bullets.map((b, i) => <li key={b} style={{ '--i': i } as CSSProperties}>{b}</li>)}</ul>
           </div>
-          <ul className="lp3-xlist">{t.bullets.map(b => <li key={b}>{b}</li>)}</ul>
         </div>
       </section>
     </div>

@@ -1,5 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { ArrowRight } from "lucide-react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { loadProfile, type Profile } from "@/lib/session";
 import { ProfileModal } from "@/components/ProfileModal";
@@ -12,6 +13,7 @@ import logo from "@/assets/depthlens-logo.png.asset.json";
 import { Hero3DVisual } from "@/components/site/Hero3DVisual";
 import { SiteFooter } from "@/components/site/SiteFooter";
 import { PricingSection } from "@/components/site/PricingSection";
+import { useReveal, useScrolledHeader } from "@/components/site/useReveal";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -54,6 +56,9 @@ const HERO_FACTS: [string, string][] = [
   ["Setup", "Runs in your browser, nothing to install"],
 ];
 
+/** Delay step for the hero entrance and scroll reveals (CSS reads --i). */
+const stagger = (i: number) => ({ "--i": i }) as CSSProperties;
+
 function Landing() {
   const navigate = useNavigate();
   const [account, setAccount] = useState<Profile | null>(null);
@@ -76,10 +81,14 @@ function Landing() {
   // Only registered, signed-in users can open the terminal.
   const open = (t: string | null) => { if (!account) { void navigate({ to: "/register" }); return; } void navigate({ to: "/terminal", ...(t ? { search: { tool: t } as never } : {}) }); };
   const userName = account ? (account.display_name || account.email.split("@")[0] || "Trader") : "";
+  const rootRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  useReveal(rootRef);
+  useScrolledHeader(headerRef);
   return (
-    <div className="dl-site lp-site lp3 flex min-h-dvh flex-col">
+    <div ref={rootRef} className="dl-site lp-site lp3 flex min-h-dvh flex-col">
       <a href="#main" className="lp3-skip">Skip to content</a>
-      <header className="lp3-header sticky top-0 z-20">
+      <header ref={headerRef} className="lp3-header sticky top-0 z-20">
         <div className="lp3-wrap flex h-14 items-center gap-6">
           <Link to="/" className="flex items-center gap-2.5" aria-label="DepthLens home">
             <span className="s-logo rounded-md"><img src={logo.url} alt="" className="size-7 rounded-md" /></span>
@@ -106,20 +115,20 @@ function Landing() {
         <section className="lp-hero lp3-hero">
           <div className="lp3-wrap lp3-hero-top">
             <div className="lp-hero-copy">
-              <p className="lp-rise lp3-eyebrow">Order flow terminal · Binance USDT-M futures</p>
-              <h1 className="lp-rise lp3-h1" style={{ animationDelay: ".05s" }}>See the order flow behind every candle.</h1>
-              <p className="lp-rise lp3-lede lp-hero-sub" style={{ animationDelay: ".1s" }}>Heatmap, footprint, DOM, CVD and volume profile on live Binance and Bybit futures data, with multi-pair tabs and any timeframe you need.</p>
-              <div className="lp-rise mt-8 flex flex-wrap items-center gap-3" style={{ animationDelay: ".15s" }}>
-                <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary h-11 px-6 text-[15px]">Open Terminal</button>
+              <p className="lp3-enter lp3-eyebrow lp3-eyebrow-live" style={stagger(0)}><span className="lp3-live" aria-hidden />Order flow terminal · Binance USDT-M futures</p>
+              <h1 className="lp3-enter lp3-h1" style={stagger(1)}>See the order flow behind every candle.</h1>
+              <p className="lp3-enter lp3-lede lp-hero-sub" style={stagger(2)}>Heatmap, footprint, DOM, CVD and volume profile on live Binance and Bybit futures data, with multi-pair tabs and any timeframe you need.</p>
+              <div className="lp3-enter mt-8 flex flex-wrap items-center gap-3" style={stagger(3)}>
+                <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary lp3-btn-arrow h-11 px-6 text-[15px]">Open Terminal <ArrowRight className="size-4" aria-hidden /></button>
                 <a href="#pricing" className="s-btn lp-btn-quiet h-11 px-6 text-[15px]">View pricing</a>
               </div>
             </div>
-            <dl className="lp-rise lp3-facts" style={{ animationDelay: ".2s" }}>
-              {HERO_FACTS.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
+            <dl className="lp3-facts">
+              {HERO_FACTS.map(([k, v], i) => <div key={k} className="lp3-enter" style={stagger(3 + i * 0.6)}><dt>{k}</dt><dd>{v}</dd></div>)}
             </dl>
           </div>
           <div className="lp3-wrap">
-            <div className="lp-rise lp3-shot" style={{ animationDelay: ".1s" }}>
+            <div className="lp3-enter lp3-enter-shot lp3-shot" style={stagger(4)}>
               <Hero3DVisual className="h-[320px] w-full sm:h-[440px] lg:h-[540px]" />
             </div>
           </div>
@@ -128,24 +137,24 @@ function Landing() {
         <section id="tools" aria-labelledby="tools-title" className="lp3-section scroll-mt-16">
           <div className="lp3-wrap">
             <div className="lp3-head">
-              <div>
+              <div data-reveal>
                 <p className="lp3-eyebrow">Tools</p>
                 <h2 id="tools-title" className="lp3-h2">{TOOL_SECTIONS.length} order flow tools, one terminal</h2>
               </div>
-              <p className="lp3-head-text">Switch any tool on from the Order flow menu and combine them on the same chart. The previews below run on demo data.</p>
+              <p data-reveal style={stagger(1)} className="lp3-head-text">Switch any tool on from the Order flow menu and combine them on the same chart. The previews below run on demo data.</p>
             </div>
-            <ToolExplorer tools={TOOL_SECTIONS} suites={SUITES} tags={TOOL_TAGS} onOpen={open} />
+            <div data-reveal style={stagger(2)}><ToolExplorer tools={TOOL_SECTIONS} suites={SUITES} tags={TOOL_TAGS} onOpen={open} /></div>
           </div>
         </section>
         <PricingSection />
         <section aria-labelledby="cta-title" className="lp3-cta">
           <div className="lp3-wrap flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
-            <div>
+            <div data-reveal>
               <h2 id="cta-title" className="lp3-h2">Open the terminal</h2>
               <p className="lp3-head-text mt-2">{account ? "Live Binance USDT-M data in your browser." : "Live Binance USDT-M data in your browser. Create an account to get started."}</p>
             </div>
-            <div className="flex flex-wrap gap-3">
-              <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary h-11 px-6">Open Terminal</button>
+            <div data-reveal style={stagger(1)} className="flex flex-wrap gap-3">
+              <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary lp3-btn-arrow h-11 px-6">Open Terminal <ArrowRight className="size-4" aria-hidden /></button>
               <a href="#pricing" className="s-btn s-btn-secondary h-11 px-6">See plans</a>
             </div>
           </div>

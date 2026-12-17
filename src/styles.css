@@ -698,3 +698,73 @@ html.lp-smooth { scroll-behavior: smooth; }
 .au-flow-title { margin-top: 12px; font-size: clamp(1.5rem, 2.4vw, 2rem); line-height: 1.15; font-weight: 600; letter-spacing: -.025em; }
 .au-site .lp-frame { box-shadow: none; border-radius: 6px; border-color: var(--lp3-line); }
 @media (min-width: 640px) and (max-width: 1023px) { .lp3-xnav { margin-inline: -32px; padding-inline: 32px; } }
+
+/* ===== Site v3 motion: calm, short travel, one easing; no bounce, spin, tilt, glow or blur. ===== */
+.lp3, .au-site { --lp3-ease: cubic-bezier(.16, 1, .3, 1); }
+@keyframes lp3-up { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes lp3-shot-in { from { opacity: 0; transform: translateY(28px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes lp3-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes lp3-ping { 0% { transform: scale(1); opacity: .55; } 70%, 100% { transform: scale(2.6); opacity: 0; } }
+
+/* hero entrance (runs once on load, staggered by --i) */
+.lp3-enter { animation: lp3-up .8s var(--lp3-ease) both; animation-delay: calc(var(--i, 0) * 90ms + 60ms); }
+.lp3-enter-shot { animation-name: lp3-shot-in; animation-duration: 1.1s; transform-origin: 50% 0; }
+.lp3-eyebrow-live::before { display: none; }
+.lp3-live { position: relative; width: 7px; height: 7px; border-radius: 50%; background: var(--s-up); flex-shrink: 0; }
+.lp3-live::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--s-up); animation: lp3-ping 2.4s cubic-bezier(0, 0, .2, 1) infinite; }
+
+/* scroll reveal (useReveal): hidden only once JS is running */
+[data-reveal] { transition: opacity .75s var(--lp3-ease), transform .75s var(--lp3-ease); transition-delay: calc(var(--i, 0) * 80ms); }
+.lp3-motion [data-reveal]:not(.is-in) { opacity: 0; transform: translateY(18px); }
+.lp3 .lp-reveal { transform: translateY(18px); transition: opacity .75s var(--lp3-ease), transform .75s var(--lp3-ease); }
+.lp3 .lp-reveal.lp-in, .lp3 .lp-in .lp-reveal { opacity: 1; transform: none; }
+
+/* header: transparent over the hero, solid once scrolled */
+.lp3-header { transition: background-color .3s ease, border-color .3s ease, box-shadow .3s ease; background: color-mix(in oklab, var(--s-hero-bg, var(--s-bg)) 70%, transparent); border-bottom-color: transparent; }
+.lp3-header[data-scrolled] { background: color-mix(in oklab, var(--s-hero-bg, var(--s-bg)) 94%, transparent); border-bottom-color: var(--s-hero-line, var(--lp3-line)); box-shadow: 0 8px 24px -18px rgb(0 0 0 / .8); }
+
+/* links and buttons */
+.lp3-nav a { position: relative; padding-block: 4px; }
+.lp3-nav a::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: currentColor; transform: scaleX(0); transform-origin: left; transition: transform .3s var(--lp3-ease); }
+.lp3-nav a:hover::after { transform: scaleX(1); }
+.lp3-btn-arrow svg, .lp3-textlink svg { transition: transform .25s var(--lp3-ease); }
+.lp3-btn-arrow:hover svg, .lp3-textlink:hover svg { transform: translateX(3px); }
+.lp3 .s-btn-primary:hover:not(:disabled), .au-site .s-btn-primary:hover:not(:disabled) { background: var(--s-gold-hover); }
+.lp3 .s-btn:active:not(:disabled), .au-site .s-btn:active:not(:disabled) { transform: scale(.985); }
+.lp3-flink { position: relative; }
+
+/* tool explorer: sliding accent edge and a short crossfade when the tool changes */
+.lp3-xfade { animation: lp3-fade .45s var(--lp3-ease) both; }
+.lp3-xfade .lp3-xbody { animation: lp3-up .55s var(--lp3-ease) both; animation-delay: 60ms; }
+.lp3-xfade .lp3-xlist li { animation: lp3-up .5s var(--lp3-ease) both; animation-delay: calc(120ms + var(--i, 0) * 50ms); }
+.lp3-xbtn-ico { transition: color .2s ease, transform .3s var(--lp3-ease); }
+.lp3-xbtn[aria-pressed="true"] .lp3-xbtn-ico { color: var(--s-gold); }
+@media (min-width: 1024px) {
+  .lp3-xbtn { position: relative; border-left: 0; }
+  .lp3-xbtn::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2px; background: var(--s-gold); transform: scaleY(0); transition: transform .3s var(--lp3-ease); }
+  .lp3-xbtn[aria-pressed="true"]::before { transform: scaleY(1); }
+  .lp3-xbtn:hover .lp3-xbtn-ico { transform: translateX(2px); }
+}
+
+/* pricing: quiet hover on each plan */
+.lp3 .lp-plan.lp3-plan { transition: opacity .75s var(--lp3-ease), transform .75s var(--lp3-ease), background-color .25s ease; }
+.lp3 .lp-plan.lp3-plan:hover { background: color-mix(in oklab, var(--s-text) 3%, var(--s-bg)); }
+
+/* terminal preview frames */
+.lp3-shot, .lp3-xpanel .lp-frame { transition: border-color .3s ease; }
+.lp3-shot:hover { border-color: color-mix(in oklab, var(--s-hero-white) 18%, var(--s-hero-line)); }
+
+/* account pages: form parts rise in order, previews fade in after */
+.au-enter > * { animation: lp3-up .7s var(--lp3-ease) both; }
+.au-enter > :nth-child(2) { animation-delay: 70ms; } .au-enter > :nth-child(3) { animation-delay: 140ms; } .au-enter > :nth-child(n+4) { animation-delay: 210ms; }
+.au-side .au-flow { animation: lp3-up .9s var(--lp3-ease) both; animation-delay: 220ms; }
+.au-side .lg-clips li { animation: lp3-up .7s var(--lp3-ease) both; }
+.au-side .lg-clips li:nth-child(1) { animation-delay: 320ms; } .au-side .lg-clips li:nth-child(2) { animation-delay: 390ms; } .au-side .lg-clips li:nth-child(3) { animation-delay: 460ms; } .au-side .lg-clips li:nth-child(4) { animation-delay: 530ms; }
+.au-site .s-input { transition: border-color .2s ease, box-shadow .2s ease, background-color .2s ease; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lp3-enter, .lp3-enter-shot, .lp3-xfade, .lp3-xfade .lp3-xbody, .lp3-xfade .lp3-xlist li, .au-enter > *, .au-side .au-flow, .au-side .lg-clips li, .lp3-live::after { animation: none !important; }
+  [data-reveal], .lp3-motion [data-reveal]:not(.is-in), .lp3 .lp-reveal { opacity: 1 !important; transform: none !important; transition: none !important; }
+  .lp3-nav a::after, .lp3-xbtn::before, .lp3-btn-arrow svg, .lp3-textlink svg, .lp3-xbtn-ico { transition: none; }
+  .lp3 .s-btn:active:not(:disabled), .au-site .s-btn:active:not(:disabled) { transform: none; }
+}
