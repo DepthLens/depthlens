@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { loadProfile, type Profile } from "@/lib/session";
 import { ProfileModal } from "@/components/ProfileModal";
@@ -7,10 +7,9 @@ import { UserAvatar } from "@/components/UserAvatar";
 import { applyTheme, readSavedTheme } from "@/lib/themes";
 import { STORAGE_KEY } from "@/lib/terminal-state";
 import { PriceTicker } from "@/components/site/PriceTicker";
-import { ToolSection, type ToolInfo } from "@/components/site/ToolSection";
+import { ToolExplorer, type ToolInfo, type Suite } from "@/components/site/ToolExplorer";
 import logo from "@/assets/depthlens-logo.png.asset.json";
 import { Hero3DVisual } from "@/components/site/Hero3DVisual";
-import { TOOL_ICONS } from "@/components/site/ToolIcons";
 import { SiteFooter } from "@/components/site/SiteFooter";
 import { PricingSection } from "@/components/site/PricingSection";
 
@@ -41,16 +40,19 @@ const TOOL_SECTIONS: ToolInfo[] = [
 
 const TOOL_TAGS: Record<string, string> = { heatmap: "Resting liquidity", footprint: "Bid × ask per level", dom: "Depth ladder", cvd: "Cumulative delta", profile: "POC · VAH · VAL", whales: "Large prints", liquidations: "Forced exits", pressure: "Control & attack", radar: "Setup scanner" };
 
-const SUITES: { id: string; code: string; name: string; text: string; kinds: string[] }[] = [
+const SUITES: Suite[] = [
   { id: "liquidity", code: "A", name: "Resting liquidity", text: "Where orders wait in the book, and how they move as price approaches.", kinds: ["heatmap", "dom"] },
   { id: "aggression", code: "B", name: "Intra-bar aggression", text: "Who traded at each price inside the candle, and where volume settled.", kinds: ["footprint", "cvd", "profile"] },
   { id: "flow", code: "C", name: "Large & forced flow", text: "Big prints and liquidations marked where they happened.", kinds: ["whales", "liquidations"] },
-  { id: "tactics", code: "D", name: "Pressure & setups", text: "Plain-language reads of control, attack and recurring setups.", kinds: ["radar"] },
+  { id: "tactics", code: "D", name: "Setups", text: "Recurring taker-flow setups marked on the candles.", kinds: ["radar"] },
 ];
 
-const HERO_POINTS: [string, string][] = [["Feeds", "Binance · Bybit"], ["Data", "Live trades & order book"], ["Setup", "Runs in your browser"]];
-
-const STATS: [string, string][] = [["9", "Order flow tools"], ["2", "Exchange feeds: Binance + Bybit"], ["Rolling", "Recorded BTCUSDT depth history"], ["0", "Installs — runs in your browser"]];
+const HERO_FACTS: [string, string][] = [
+  ["Exchanges", "Binance USDT-M, Bybit"],
+  ["Markets", "Every trading USDT perpetual, crypto and TradFi"],
+  ["Timeframes", "1m to 1d, plus custom"],
+  ["Setup", "Runs in your browser, nothing to install"],
+];
 
 function Landing() {
   const navigate = useNavigate();
@@ -74,89 +76,77 @@ function Landing() {
   // Only registered, signed-in users can open the terminal.
   const open = (t: string | null) => { if (!account) { void navigate({ to: "/register" }); return; } void navigate({ to: "/terminal", ...(t ? { search: { tool: t } as never } : {}) }); };
   const userName = account ? (account.display_name || account.email.split("@")[0] || "Trader") : "";
-  const headerRef = useRef<HTMLElement>(null);
   return (
-    <div className="dl-site lp-site flex min-h-dvh flex-col">
-      <header ref={headerRef} className="lp-header sticky top-0 z-20 flex items-center gap-3 border-b border-[var(--s-border)] bg-[color-mix(in_oklab,var(--s-bg)_75%,transparent)] px-4 py-3 backdrop-blur sm:px-6">
-        <span className="s-logo rounded-lg"><img src={logo.url} alt="DepthLens logo" className="size-9 rounded-lg" /></span>
-        <span className="text-lg font-bold tracking-wide">Depth<span className="s-gold">Lens</span></span>
-        <nav aria-label="Sections" className="lp-topnav ml-8 hidden items-center gap-6 md:flex">
-          <a href="#tools">Tools</a><a href="#specs">Specs</a><a href="#pricing">Pricing</a><a href="#terminals">Terminals</a><a href="mailto:depthlens.coy@gmail.com">Support</a>
-        </nav>
-        <nav className="ml-auto flex items-center gap-2">
-          {account ? <button type="button" onClick={() => setShowProfile(true)} aria-label="Open profile" className="flex min-w-0 items-center gap-2 rounded-full border border-[var(--s-border)] py-1 pl-1 pr-3">
-            <UserAvatar path={account.avatar_url} name={userName} className="size-8 bg-[var(--s-surface)] text-sm text-[var(--s-gold)]" />
-            <span className="lp-user-name max-w-40 truncate text-sm font-medium">{userName}</span>
-          </button> : authReady && <>
-          <Link to="/login" className="s-btn s-btn-secondary px-3 py-2 sm:px-4">Login</Link>
-          <Link to="/register" className="s-btn s-btn-primary px-3 py-2 sm:px-4">Register</Link></>}
-        </nav>
+    <div className="dl-site lp-site lp3 flex min-h-dvh flex-col">
+      <a href="#main" className="lp3-skip">Skip to content</a>
+      <header className="lp3-header sticky top-0 z-20">
+        <div className="lp3-wrap flex h-14 items-center gap-6">
+          <Link to="/" className="flex items-center gap-2.5" aria-label="DepthLens home">
+            <span className="s-logo rounded-md"><img src={logo.url} alt="" className="size-7 rounded-md" /></span>
+            <span className="text-[15px] font-semibold tracking-tight">Depth<span className="s-gold">Lens</span></span>
+          </Link>
+          <nav aria-label="Sections" className="lp3-nav hidden items-center gap-6 md:flex">
+            <a href="#tools">Tools</a><a href="#pricing">Pricing</a><a href="mailto:depthlens.coy@gmail.com">Support</a>
+          </nav>
+          <div className="ml-auto flex items-center gap-2">
+            {account ? <>
+              <button type="button" onClick={() => setShowProfile(true)} aria-label="Open profile" className="lp3-user flex min-w-0 items-center gap-2">
+                <UserAvatar path={account.avatar_url} name={userName} className="size-7 bg-[var(--s-surface)] text-xs text-[var(--s-gold)]" />
+                <span className="lp-user-name max-w-40 truncate text-sm">{userName}</span>
+              </button>
+              <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary hidden h-9 px-4 sm:inline-flex">Open terminal</button>
+            </> : authReady && <>
+              <Link to="/login" className="lp3-navlink px-2 text-sm">Log in</Link>
+              <Link to="/register" className="s-btn s-btn-primary h-9 px-4">Register</Link>
+            </>}
+          </div>
+        </div>
       </header>
-      <main className="relative z-10 flex flex-1 flex-col">
-        <section className="lp-hero relative overflow-hidden px-5 pb-12 pt-12 sm:px-6 md:pb-20 md:pt-20 lg:pt-24">
-          <div aria-hidden className="lp-grid pointer-events-none absolute inset-0" />
-          <div aria-hidden className="lp-hero-edge pointer-events-none absolute inset-0" />
-          <div className="lp-hero-layout relative mx-auto w-full max-w-6xl">
-            <div className="lp-hero-copy lp-area-copy">
-              <p className="lp-rise lp-telemetry"><span className="lp-live" aria-hidden /><span>BTCUSDT</span><i>Perpetual</i><i>Binance USDT-M</i><i className="hidden sm:inline">Bybit</i></p>
-              <h1 className="lp-rise mt-6 text-[36px] font-semibold leading-[1.04] sm:text-[56px] lg:text-[60px]">See the order flow <span className="lp-hero-accent">behind every candle</span></h1>
-              <p className="lp-rise lp-hero-sub mt-5 max-w-[34rem] text-[15px] leading-relaxed sm:text-[17px]" style={{ animationDelay: ".1s" }}>A live order flow terminal for Binance USDT futures. Real-time charts, multi-pair tabs, and any timeframe you want — right in your browser, no install.</p>
-            </div>
-            <div className="lp-rise lp-area-view relative" style={{ animationDelay: ".05s" }}>
-              <Hero3DVisual className="h-[300px] w-full sm:h-[420px] lg:h-[500px]" />
-            </div>
-            <div className="lp-rise lp-area-actions" style={{ animationDelay: ".15s" }}>
-              <div className="lp-hero-ctas flex flex-col gap-3 sm:flex-row sm:items-center">
-                <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary px-7 py-3 text-base">Open Terminal</button>
-                <a href="#tools" className="s-btn lp-btn-quiet px-6 py-3 text-base">Explore the tools</a>
+      <main id="main" className="relative z-10 flex flex-1 flex-col">
+        <section className="lp-hero lp3-hero">
+          <div className="lp3-wrap lp3-hero-top">
+            <div className="lp-hero-copy">
+              <p className="lp-rise lp3-eyebrow">Order flow terminal · Binance USDT-M futures</p>
+              <h1 className="lp-rise lp3-h1" style={{ animationDelay: ".05s" }}>See the order flow behind every candle.</h1>
+              <p className="lp-rise lp3-lede lp-hero-sub" style={{ animationDelay: ".1s" }}>Heatmap, footprint, DOM, CVD and volume profile on live Binance and Bybit futures data, with multi-pair tabs and any timeframe you need.</p>
+              <div className="lp-rise mt-8 flex flex-wrap items-center gap-3" style={{ animationDelay: ".15s" }}>
+                <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary h-11 px-6 text-[15px]">Open Terminal</button>
+                <a href="#pricing" className="s-btn lp-btn-quiet h-11 px-6 text-[15px]">View pricing</a>
               </div>
-              <p className="lp-hero-status mt-4"><span className="lp-live" aria-hidden />Live data from Binance USDT-M futures</p>
             </div>
-            <dl className="lp-rise lp-area-points lp-hero-points" style={{ animationDelay: ".2s" }}>
-              {HERO_POINTS.map(([k, v]) => <div key={k} className="min-w-0"><dt>{k}</dt><dd>{v}</dd></div>)}
+            <dl className="lp-rise lp3-facts" style={{ animationDelay: ".2s" }}>
+              {HERO_FACTS.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
             </dl>
           </div>
-          <nav aria-label="Tools" className="lp-rise lp-suites relative mx-auto mt-10 max-w-6xl md:mt-14" style={{ animationDelay: ".2s" }}>
-            {SUITES.map(g => (
-              <div key={g.id} className="lp-suite-col">
-                <p className="lp-suite-head"><span>{g.code}</span>{g.name}</p>
-                {g.kinds.map(k => { const t = TOOL_SECTIONS.find(x => x.kind === k)!; const i = TOOL_SECTIONS.indexOf(t); const Icon = TOOL_ICONS[t.kind]; return (
-                  <a key={k} href={`#tool-${k}`} className="lp-srow" title={t.title}>
-                    <span className="lp-srow-ico">{Icon && <Icon className="size-4" />}</span>
-                    <span className="min-w-0 flex-1"><span className="lp-tcard-name block truncate">{t.name}</span><span className="lp-tcard-sub block truncate">{TOOL_TAGS[t.kind]}</span></span>
-                    <span className="lp-tcard-num-i">{String(i + 1).padStart(2, "0")}</span>
-                  </a>); })}
-              </div>))}
-          </nav>
-          <dl id="specs" className="lp-rise lp-specs relative mx-auto mt-6 grid max-w-6xl scroll-mt-20 grid-cols-2 sm:grid-cols-4" style={{ animationDelay: ".25s" }}>
-            {STATS.map(([v, l]) => <div key={l} className="flex min-w-0 flex-col-reverse px-4 py-4"><dt>{l}</dt><dd>{v}</dd></div>)}
-          </dl>
+          <div className="lp3-wrap">
+            <div className="lp-rise lp3-shot" style={{ animationDelay: ".1s" }}>
+              <Hero3DVisual className="h-[320px] w-full sm:h-[440px] lg:h-[540px]" />
+            </div>
+          </div>
         </section>
         <PriceTicker />
-        <div id="tools" className="scroll-mt-4 border-t border-[var(--s-border)] md:py-6">
-          {(() => { let n = 0; return SUITES.map(g => (
-            <div key={g.id} id={`suite-${g.id}`} className="lp-suite">
-              <header className="lp-suite-title mx-auto w-full max-w-6xl px-5 pt-12 sm:px-6 md:pt-16">
-                <p className="lp-suite-code">Suite {g.code}</p>
-                <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] md:gap-14"><h2 className="text-xl font-semibold sm:text-2xl">{g.name}</h2><p className="s-muted text-sm md:pt-1">{g.text}</p></div>
-              </header>
-              {g.kinds.map(k => { const t = TOOL_SECTIONS.find(x => x.kind === k)!; const i = TOOL_SECTIONS.indexOf(t); const flip = n++ % 2 === 1; return <ToolSection key={t.tool} info={t} index={i} flip={flip} onOpen={open} />; })}
-            </div>)); })()}
-        </div>
+        <section id="tools" aria-labelledby="tools-title" className="lp3-section scroll-mt-16">
+          <div className="lp3-wrap">
+            <div className="lp3-head">
+              <div>
+                <p className="lp3-eyebrow">Tools</p>
+                <h2 id="tools-title" className="lp3-h2">{TOOL_SECTIONS.length} order flow tools, one terminal</h2>
+              </div>
+              <p className="lp3-head-text">Switch any tool on from the Order flow menu and combine them on the same chart. The previews below run on demo data.</p>
+            </div>
+            <ToolExplorer tools={TOOL_SECTIONS} suites={SUITES} tags={TOOL_TAGS} onOpen={open} />
+          </div>
+        </section>
         <PricingSection />
-        <section id="terminals" className="scroll-mt-16 border-t border-[var(--s-border)] px-5 py-14 sm:px-6 md:py-20">
-          <div className="mx-auto max-w-6xl">
-            <p className="lp-suite-code">Terminals</p>
-            <h2 className="mt-2 text-2xl font-semibold sm:text-3xl">Every tool, one terminal</h2>
-            <p className="s-muted mt-3 max-w-lg">Open DepthLens and switch any tool on from the Order flow menu.</p>
-            <div className="mt-8 grid max-w-xl gap-4">
-              {([["Crypto Futures", "Binance USDT-M · Bybit", "Live order book, trades and every order flow tool."]] as const).map(([t, m, d]) => (
-                <button key={t} type="button" onClick={() => open(null)} className="lp-launch text-left">
-                  <span className="lp-suite-code">{m}</span>
-                  <span className="mt-2 block text-lg font-semibold">{t}</span>
-                  <span className="s-muted mt-1 block text-sm">{d}</span>
-                  <span className="lp-launch-go mt-5 inline-block">Open Terminal →</span>
-                </button>))}
+        <section aria-labelledby="cta-title" className="lp3-cta">
+          <div className="lp3-wrap flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
+            <div>
+              <h2 id="cta-title" className="lp3-h2">Open the terminal</h2>
+              <p className="lp3-head-text mt-2">{account ? "Live Binance USDT-M data in your browser." : "Live Binance USDT-M data in your browser. Create an account to get started."}</p>
+            </div>
+            <div className="flex flex-wrap gap-3">
+              <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary h-11 px-6">Open Terminal</button>
+              <a href="#pricing" className="s-btn s-btn-secondary h-11 px-6">See plans</a>
             </div>
           </div>
         </section>

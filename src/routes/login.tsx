@@ -2,11 +2,8 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { authMessage, safeReturnTo, setRemember } from "@/lib/auth";
-import logo from "@/assets/depthlens-logo.png.asset.json";
-import { invalidHandler } from "@/components/site/AuthShell";
+import { AuthFrame, invalidHandler } from "@/components/site/AuthShell";
 import { PasswordInput, SubmitButton } from "@/components/site/SiteField";
-import { LoginAmbient } from "@/components/site/LoginAmbient";
-import { AuthFlowPanel } from "@/components/site/AuthFlowPanel";
 
 export const Route = createFileRoute("/login")({
   head: () => ({
@@ -67,53 +64,41 @@ function Login() {
   };
   void navigate;
   return (
-    <div className="dl-site min-h-dvh">
-      <LoginAmbient />
-      <main className="relative z-10 mx-auto flex min-h-dvh max-w-6xl flex-col-reverse items-stretch gap-8 px-4 py-8 md:grid md:grid-cols-[55fr_45fr] md:items-center md:gap-10 md:px-8">
-        <AuthFlowPanel />
-
-        <div className="lg-card s-rise mx-auto w-full max-w-sm p-7 sm:p-8">
-          <Link to="/" className="mx-auto mb-5 flex w-fit flex-col items-center">
-            <span className="s-logo rounded-xl"><img src={logo.url} alt="DepthLens logo" className="size-14 rounded-xl" /></span>
-          </Link>
-          {sessionUser ? (
-            <>
-              <h1 className="text-center text-xl font-bold">Signed in</h1>
-              <p className="s-muted mt-1 mb-6 text-center text-sm">Signed in as <span className="s-gold font-semibold">{sessionUser}</span></p>
-              <div className="grid gap-2.5">
-                <button type="button" className="s-btn s-btn-primary h-11 w-full" onClick={() => window.location.assign(dest)}>Continue to terminal</button>
-                <button type="button" className="s-btn s-btn-secondary h-11 w-full" onClick={() => void signOut()}>Sign out</button>
-              </div>
-              <p className="mt-4 text-center text-xs"><Link to="/" className="s-muted hover:underline">← Back to home</Link></p>
-            </>
-          ) : (
-          <>
-          <h1 className="text-center text-xl font-bold">Welcome back</h1>
-          <p className="s-muted mt-1 mb-6 text-center text-sm">Sign in to your order-flow terminal</p>
-          <form onInvalidCapture={onInvalid} onSubmit={e => void submit(e)}>
-            <div className="lg-step" style={step(0)}>
-              <label className="s-label" htmlFor="email">Email</label>
-              <input id="email" type="email" required value={email} onChange={e => setEmail(e.target.value)} className="s-input mb-4" placeholder="you@example.com" />
-            </div>
-            <div className="lg-step" style={step(1)}>
-              <label className="s-label" htmlFor="password">Password</label>
-              <PasswordInput id="password" required value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••••" />
-            </div>
-            <div className="lg-step mt-3 flex items-center justify-between text-xs" style={step(2)}>
-              <label className="s-muted flex cursor-pointer items-center gap-2"><input type="checkbox" className="lg-check" checked={remember} onChange={e => setRemember(e.target.checked)} />Remember me</label>
-              <button type="button" className="lg-textbtn s-link" onClick={() => void forgot()}>Forgot password?</button>
-            </div>
-            <p role="alert" className="s-down mt-2 min-h-5 text-xs">{error || <span className="s-muted">{info}</span>}</p>
-            <div className="lg-step mt-1 grid gap-2.5" style={step(3)}>
-              <SubmitButton busy={busy}>Sign in</SubmitButton>
-              <Link to="/register" className="s-btn s-btn-secondary h-11 w-full">Create account</Link>
-            </div>
-            <p className="mt-4 text-center text-xs"><Link to="/" className="s-muted hover:underline">← Back to home</Link></p>
-          </form>
-          </>
-          )}
+    <AuthFrame previews>
+      {sessionUser ? (
+        <>
+          <h1 className="au-title">Signed in</h1>
+          <p className="au-sub">Signed in as <span className="font-semibold text-[var(--s-text)]">{sessionUser}</span></p>
+          <div className="grid gap-2.5">
+            <button type="button" className="s-btn s-btn-primary h-11 w-full" onClick={() => window.location.assign(dest)}>Continue to terminal</button>
+            <button type="button" className="s-btn s-btn-secondary h-11 w-full" onClick={() => void signOut()}>Sign out</button>
+          </div>
+        </>
+      ) : (
+      <>
+      <h1 className="au-title">Log in</h1>
+      <p className="au-sub">Sign in to your order flow terminal.</p>
+      <form onInvalidCapture={onInvalid} onSubmit={e => void submit(e)}>
+        <div className="lg-step" style={step(0)}>
+          <label className="s-label" htmlFor="email">Email</label>
+          <input id="email" type="email" required value={email} onChange={e => setEmail(e.target.value)} className="s-input mb-4" placeholder="you@example.com" />
         </div>
-      </main>
-    </div>
+        <div className="lg-step" style={step(1)}>
+          <label className="s-label" htmlFor="password">Password</label>
+          <PasswordInput id="password" required value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••••" />
+        </div>
+        <div className="lg-step mt-3 flex items-center justify-between text-xs" style={step(2)}>
+          <label className="s-muted flex cursor-pointer items-center gap-2"><input type="checkbox" className="lg-check" checked={remember} onChange={e => setRemember(e.target.checked)} />Remember me</label>
+          <button type="button" className="lg-textbtn s-link" onClick={() => void forgot()}>Forgot password?</button>
+        </div>
+        <p role="alert" className="s-down mt-2 min-h-5 text-xs">{error || <span className="s-muted">{info}</span>}</p>
+        <div className="lg-step mt-1 grid gap-2.5" style={step(3)}>
+          <SubmitButton busy={busy}>Sign in</SubmitButton>
+          <Link to="/register" className="s-btn s-btn-secondary h-11 w-full">Create account</Link>
+        </div>
+      </form>
+      </>
+      )}
+    </AuthFrame>
   );
 }

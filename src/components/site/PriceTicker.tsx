@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 type Row = { s: string; p: number; c: number; d?: 1 | -1 };
 const SYMS = [["BTCUSDT", "BTC"], ["ETHUSDT", "ETH"], ["XAUUSDT", "XAU"]] as const;
 
-/** Slow scrolling strip of public 24h ticker prices (REST, every 30s). */
+/** Static strip of public 24h ticker prices (REST, every 30s). */
 export function PriceTicker() {
   const [rows, setRows] = useState<Row[]>([]);
   const prev = useRef(new Map<string, number>());
@@ -21,16 +21,15 @@ export function PriceTicker() {
     void load(); const id = setInterval(load, 30000);
     return () => { off = true; clearInterval(id); };
   }, []);
-  if (!rows.length) return <div className="s-muted flex h-10 items-center justify-center border-y border-[var(--s-border)] text-xs" data-testid="price-ticker">Loading live prices…</div>;
-  const items = [...rows, ...rows, ...rows, ...rows];
   return (
-    <div className="relative z-10 h-10 overflow-hidden border-y border-[var(--s-border)] bg-[color-mix(in_oklab,var(--s-surface)_70%,transparent)]" data-testid="price-ticker">
-      <div className="s-marquee flex h-full w-max items-center">
-        {[...items, ...items].map((r, i) => (
-          <span key={i} className="flex items-center gap-2 px-6 text-sm tabular-nums">
+    <div className="lp3-ticker" data-testid="price-ticker">
+      <div className="lp3-wrap flex h-11 items-center gap-6 overflow-x-auto">
+        <span className="lp3-ticker-label shrink-0">Binance USDT-M · 24h</span>
+        {!rows.length ? <span className="s-muted text-xs">Loading live prices…</span> : rows.map(r => (
+          <span key={r.s} className="flex shrink-0 items-center gap-2 text-[13px] tabular-nums">
             <span className="font-semibold">{r.s}</span>
             <span key={`${r.p}`} className={r.d === 1 ? "lp-flash-up" : r.d === -1 ? "lp-flash-down" : undefined}>{r.p.toLocaleString(undefined, { maximumFractionDigits: r.p > 100 ? 2 : 4 })}</span>
-            <span className={r.c >= 0 ? "s-up" : "s-down"}>{r.c >= 0 ? "▲" : "▼"} {Math.abs(r.c).toFixed(2)}%</span>
+            <span className={r.c >= 0 ? "s-up" : "s-down"}>{r.c >= 0 ? "+" : "−"}{Math.abs(r.c).toFixed(2)}%</span>
           </span>
         ))}
       </div>

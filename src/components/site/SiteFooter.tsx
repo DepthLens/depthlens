@@ -13,70 +13,51 @@ const WhatsAppIcon = ({ className }: { className?: string }) => (
 
 const TOOL_LINKS: [string, string][] = [["Heatmap", "Heatmap"], ["Footprint", "Footprint"], ["DOM Ladder", "DOM"], ["CVD", "CVD"], ["Volume Profile", "Volume Profile"], ["Flow Radar", "Flow Radar"]];
 
-const linkCls = "s-muted text-sm transition-colors hover:text-[var(--s-gold)]";
+const linkCls = "lp3-flink";
 
 export function SiteFooter({ logoUrl, onOpenTool }: { logoUrl: string; onOpenTool: (tool: string | null) => void }) {
   return (
-    <footer className="relative z-10 border-t border-[var(--s-border)] bg-[var(--s-surface)]">
-      <div className="site-foot-grid mx-auto grid max-w-6xl gap-10 px-5 py-12 sm:px-6 md:grid-cols-2 lg:grid-cols-[1.15fr_1.45fr_0.85fr_0.75fr_0.7fr] lg:gap-8">
+    <footer className="lp3-footer relative z-10">
+      <div className="lp3-wrap site-foot-grid grid gap-10 py-12 md:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1.2fr] lg:gap-8">
         <div>
-          <div className="flex items-center gap-3">
-            <span className="s-logo rounded-lg"><img src={logoUrl} alt="DepthLens logo" className="size-9 rounded-lg" /></span>
-            <span className="text-lg font-bold tracking-wide">Depth<span className="s-gold">Lens</span></span>
+          <div className="flex items-center gap-2.5">
+            <span className="s-logo rounded-md"><img src={logoUrl} alt="" className="size-7 rounded-md" /></span>
+            <span className="text-[15px] font-semibold tracking-tight">Depth<span className="s-gold">Lens</span></span>
           </div>
-          <p className="s-muted mt-4 max-w-xs text-sm leading-relaxed">Institutional-grade order flow and depth analytics for crypto futures — live in your browser.</p>
-          <p className="mt-5 inline-flex items-center gap-2 rounded-full border border-[var(--s-border)] px-3 py-1.5 text-xs">
-            <span className="lp-live" aria-hidden />All systems operational · Real-time feeds active
-          </p>
+          <p className="s-muted mt-4 max-w-xs text-sm leading-relaxed">Order flow and depth tools for Binance USDT-M futures, in your browser.</p>
         </div>
-
-        <div>
-          <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--s-gold)]">Contact &amp; support</h3>
-          <ul className="mt-4 space-y-3">
-            <li>
-              <a href={`mailto:${CONTACT_EMAIL}`} className="group flex items-center gap-3 rounded-lg border border-[var(--s-border)] px-3 py-2.5 transition-colors hover:border-[var(--s-gold)]">
-                <span className="grid size-9 shrink-0 place-items-center rounded-md bg-[color-mix(in_oklab,var(--s-gold)_12%,transparent)] text-[var(--s-gold)]"><Mail className="size-4" /></span>
-                <span className="min-w-0"><span className="s-muted block text-[11px] uppercase tracking-wider">Email</span><span className="block truncate text-sm group-hover:text-[var(--s-gold)]">{CONTACT_EMAIL}</span></span>
-              </a>
-            </li>
-            <li>
-              <a href={WHATSAPP_URL} target="_blank" rel="noopener noreferrer" className="group flex items-center gap-3 rounded-lg border border-[var(--s-border)] px-3 py-2.5 transition-colors hover:border-[var(--s-up)]">
-                <span className="grid size-9 shrink-0 place-items-center rounded-md bg-[color-mix(in_oklab,var(--s-up)_14%,transparent)] text-[var(--s-up)]"><WhatsAppIcon className="size-4" /></span>
-                <span className="min-w-0"><span className="s-muted block text-[11px] uppercase tracking-wider">WhatsApp</span><span className="block text-sm group-hover:text-[var(--s-up)]">{WHATSAPP_DISPLAY}</span></span>
-              </a>
-            </li>
-          </ul>
-          <p className="site-foot-desk s-muted mt-4 inline-flex items-center gap-2 text-xs"><Headset className="size-3.5 text-[var(--s-gold)]" />Desk support · Available 24/7</p>
-        </div>
-
-        <nav aria-label="Terminals">
-          <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--s-gold)]">Terminals</h3>
-          <ul className="mt-4 space-y-2.5">
-            <li><Link to="/terminal" className={linkCls}>Crypto Futures Terminal</Link></li>
-          </ul>
-        </nav>
-
-        <nav aria-label="Account">
-          <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--s-gold)]">Account</h3>
-          <ul className="mt-4 space-y-2.5">
-            <li><Link to="/login" className={linkCls}>Client login</Link></li>
-            <li><Link to="/register" className={linkCls}>Register account</Link></li>
-            <li><Link to="/login" className={linkCls}>Forgot password</Link></li>
-          </ul>
-        </nav>
 
         <nav aria-label="Tools">
-          <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--s-gold)]">Tools</h3>
+          <h3 className="lp3-fhead">Tools</h3>
           <ul className="mt-4 space-y-2.5">
             {TOOL_LINKS.map(([label, tool]) => (
               <li key={tool}><button type="button" onClick={() => onOpenTool(tool)} className={linkCls}>{label}</button></li>
             ))}
           </ul>
         </nav>
+
+        <nav aria-label="Account">
+          <h3 className="lp3-fhead">Account</h3>
+          <ul className="mt-4 space-y-2.5">
+            <li><Link to="/terminal" className={linkCls}>Crypto Futures Terminal</Link></li>
+            <li><Link to="/login" className={linkCls}>Client login</Link></li>
+            <li><Link to="/register" className={linkCls}>Register account</Link></li>
+            <li><Link to="/login" className={linkCls}>Forgot password</Link></li>
+          </ul>
+        </nav>
+
+        <div>
+          <h3 className="lp3-fhead">Contact &amp; support</h3>
+          <ul className="mt-4 space-y-2.5">
+            <li><a href={`mailto:${CONTACT_EMAIL}`} className={`${linkCls} inline-flex items-center gap-2`}><Mail className="size-4 shrink-0" aria-hidden />{CONTACT_EMAIL}</a></li>
+            <li><a href={WHATSAPP_URL} target="_blank" rel="noopener noreferrer" className={`${linkCls} inline-flex items-center gap-2`}><WhatsAppIcon className="size-4 shrink-0" />WhatsApp {WHATSAPP_DISPLAY}</a></li>
+          </ul>
+          <p className="site-foot-desk s-muted mt-4 inline-flex items-center gap-2 text-xs"><Headset className="size-3.5" aria-hidden />Desk support · Available 24/7</p>
+        </div>
       </div>
 
       <div className="border-t border-[var(--s-border)]">
-        <div className="mx-auto flex max-w-6xl flex-col gap-4 px-5 py-6 sm:px-6 lg:flex-row lg:items-start lg:justify-between lg:gap-10">
+        <div className="lp3-wrap flex flex-col gap-4 py-6 lg:flex-row lg:items-start lg:justify-between lg:gap-10">
           <p className="s-muted max-w-3xl text-[11px] leading-relaxed"><span className="font-semibold text-[var(--s-text)]">Risk notice:</span> Trading cryptocurrency futures and leveraged derivatives involves substantial risk of loss and is not suitable for all investors. DepthLens provides analytical tools for informational purposes only and does not offer financial advice.</p>
           <p className="s-muted shrink-0 text-xs">© {new Date().getFullYear()} DepthLens Technologies. All rights reserved.</p>
         </div>

@@ -61,7 +61,6 @@ function Register() {
         <p role="alert" className="s-down mt-2 min-h-5 text-xs">{error}</p>
         <div className="mt-2"><SubmitButton busy={busy}>Register</SubmitButton></div>
         <p className="s-muted mt-5 text-center text-xs">Already have an account? <Link to="/login" className="s-link">Log in</Link></p>
-        <p className="mt-2 text-center text-xs"><Link to="/" className="s-muted hover:underline">← Back to home</Link></p>
       </form>
     </AuthShell>
   );

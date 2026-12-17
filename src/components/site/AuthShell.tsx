@@ -1,43 +1,42 @@
 import { Link } from "@tanstack/react-router";
 import logo from "@/assets/depthlens-logo.png.asset.json";
-import { CandleBackdrop } from "./CandleBackdrop";
 import { AuthFlowPanel } from "./AuthFlowPanel";
 
-export function AuthShell({ title, subtitle, children, previews = false }: { title: string; subtitle: string; children: React.ReactNode; previews?: boolean }) {
-  const card = (
-    <div className="s-glass s-rise relative z-10 mx-auto w-full max-w-sm p-7 sm:p-8">
-      <Link to="/" className="mx-auto mb-6 flex w-fit flex-col items-center">
-        <span className="s-logo rounded-xl"><img src={logo.url} alt="DepthLens logo" className="size-14 rounded-xl" /></span>
-      </Link>
-      <h1 className="text-center text-xl font-bold">{title}</h1>
-      <p className="s-muted mt-1 mb-6 text-center text-sm">{subtitle}</p>
-      {children}
-    </div>
-  );
-  // Register shows the same terminal previews as login beside the form; phones stack form first, previews below.
-  if (previews) return (
-    <div className="dl-site min-h-dvh">
-      <div className="fixed inset-0 z-0 opacity-60"><CandleBackdrop dim speed={0.45} /></div>
-      <div className="fixed inset-0 z-0 bg-[radial-gradient(ellipse_at_center,transparent_0%,var(--s-bg)_80%)]" />
-      <main className="relative z-10 mx-auto flex min-h-dvh max-w-6xl flex-col-reverse items-stretch gap-8 px-4 py-8 md:grid md:grid-cols-[55fr_45fr] md:items-center md:gap-10 md:px-8">
-        <AuthFlowPanel />
-        {card}
-      </main>
-    </div>
-  );
+/** Shared frame for login, register and the other account pages: a slim top bar, the form on a plain panel and,
+ *  with `previews`, the landing's terminal previews in a side column (phones: form first, previews below). */
+export function AuthFrame({ children, previews = false }: { children: React.ReactNode; previews?: boolean }) {
   return (
-    <div className="dl-site flex min-h-dvh items-center justify-center px-4 py-10">
-      <div className="fixed inset-0 z-0 opacity-60"><CandleBackdrop dim speed={0.45} /></div>
-      <div className="fixed inset-0 z-0 bg-[radial-gradient(ellipse_at_center,transparent_0%,var(--s-bg)_80%)]" />
-      <div className="s-glass s-rise relative z-10 w-full max-w-sm p-7 sm:p-8">
-        <Link to="/" className="mx-auto mb-6 flex w-fit flex-col items-center">
-          <span className="s-logo rounded-xl"><img src={logo.url} alt="DepthLens logo" className="size-14 rounded-xl" /></span>
-        </Link>
-        <h1 className="text-center text-xl font-bold">{title}</h1>
-        <p className="s-muted mt-1 mb-6 text-center text-sm">{subtitle}</p>
-        {children}
-      </div>
+    <div className="dl-site au-site flex min-h-dvh flex-col">
+      <header className="au-top">
+        <div className="lp3-wrap flex h-14 items-center justify-between">
+          <Link to="/" className="flex items-center gap-2.5" aria-label="DepthLens home">
+            <span className="s-logo rounded-md"><img src={logo.url} alt="" className="size-7 rounded-md" /></span>
+            <span className="text-[15px] font-semibold tracking-tight">Depth<span className="s-gold">Lens</span></span>
+          </Link>
+          <Link to="/" className="lp3-navlink text-sm">← Back to home</Link>
+        </div>
+      </header>
+      {previews ? (
+        <main className="au-split flex-1">
+          <div className="au-form-col"><div className="au-card s-rise">{children}</div></div>
+          <aside className="au-side"><AuthFlowPanel /></aside>
+        </main>
+      ) : (
+        <main className="flex flex-1 items-start justify-center px-4 py-12 sm:items-center">
+          <div className="au-card au-card-boxed s-rise">{children}</div>
+        </main>
+      )}
     </div>
+  );
+}
+
+export function AuthShell({ title, subtitle, children, previews = false }: { title: string; subtitle: string; children: React.ReactNode; previews?: boolean }) {
+  return (
+    <AuthFrame previews={previews}>
+      <h1 className="au-title">{title}</h1>
+      <p className="au-sub">{subtitle}</p>
+      {children}
+    </AuthFrame>
   );
 }
 

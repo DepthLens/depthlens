@@ -7,3 +7,5 @@
 
 - --s-* site tokens alias the theme's --t-* so one saved theme recolours all pages.
 - Login/register previews reuse MiniClip via AuthFlowPanel (AuthShell `previews` prop for register) so all pages share one preview engine; .lg-clips trims the frame bar for two-per-row cards.
+
+- Site v3 (Dec 17 2026, user asked for a professional, less "AI-made" look): `.lp3` (landing) and `.au-site` (login/register/account pages) in styles.css override the older lp-/lg- effects: flat panels, 6px radii, no glows, blur orbs, grain, shine or 3D tilt, one accent (--s-gold = theme accent), mono uppercase labels. Hero = left copy + spec list, then Hero3DVisual full width without tilt; static price strip; ToolExplorer (grouped list + one large MiniClip, only the selected tool renders) replaces the alternating ToolSection rows; pricing lists shared features once beside the three plans; closing band; four-column footer. Login/register/reset/private beta share AuthFrame (top bar, form panel, previews column on login/register).

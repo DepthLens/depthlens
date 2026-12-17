@@ -11,9 +11,10 @@ const TOOLS: { kind: ClipKind; name: string; text: string }[] = [
 
 export function AuthFlowPanel() {
   return (
-    <section aria-labelledby="flow-heading" className="md:pr-4">
-      <h2 id="flow-heading" className="text-2xl font-bold md:text-4xl">See what moves the price.</h2>
-      <p className="s-muted mt-3 max-w-lg text-sm md:text-base">Order flow shows who is buying, who is selling, and where large orders are waiting.</p>
+    <section aria-labelledby="flow-heading" className="au-flow">
+      <p className="lp3-eyebrow">Inside the terminal</p>
+      <h2 id="flow-heading" className="au-flow-title">See what moves the price.</h2>
+      <p className="s-muted mt-2 max-w-lg text-sm">Order flow shows who is buying, who is selling, and where large orders are waiting.</p>
       <ul className="lg-clips mt-6 grid grid-cols-2 gap-3">
         {TOOLS.map(t => (
           <li key={t.kind} className="min-w-0">
@@ -22,7 +23,7 @@ export function AuthFlowPanel() {
           </li>
         ))}
       </ul>
-      <p className="s-muted mt-4 text-[11px]">Tools show setups and context, not guaranteed signals.</p>
+      <p className="s-muted mt-4 text-[11px]">Previews use demo data. Tools show setups and context, not guaranteed signals.</p>
     </section>
   );
 }
