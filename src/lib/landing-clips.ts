@@ -148,7 +148,7 @@ const stageBars = (bs: MBar[], count = bs.length): StageBar[] => bs.slice(0, cou
 function label(c: C, p: Pal, text: string, x: number, y: number, col = p.muted) { c.font = `10px ${MONO}`; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillStyle = col; c.fillText(text, x, y); }
 
 // ---------- Heatmap: book columns on the terminal's colour scale (log percentile, gamma 2.4) and LUT ----------
-const CPB = 8, HC = L * CPB, HB = 4, HR = 200, HLO = 3e4, HHI = 3e6;
+const CPB = 8, HC = L * CPB, HB = 4, HR = 580, HLO = 3e4, HHI = 3e6;
 type Sub = { close: number; buy: number; sell: number; vwap: number };
 let subs: Sub[] | null = null;
 function heatSubs(): Sub[] {
@@ -174,10 +174,13 @@ const heatCache = new Map<number, { r0: number; v: Float32Array }>();
 function heatColumn(jm: number) {
   const hit = heatCache.get(jm); if (hit) return hit;
   const mid = heatSubs()[jm]!.close, r0 = Math.round(mid / HB) - HR, v = new Float32Array(HR * 2 + 1), blk = jm / 64, b0 = Math.floor(blk), fr = blk - b0, sm = fr * fr * (3 - 2 * fr);
+  // Resting book as thin horizontal bands: each price row keeps its own level and drifts slowly over time (no blobs),
+  // with more size away from the spread and extra size on round numbers, like a real order book.
   for (let i = 0; i < v.length; i++) {
     const row = r0 + i, d = Math.abs(row * HB - mid); if (d < HB * 1.5) continue;
-    const q = row / 5, qi = Math.floor(q), qu = q - qi, qs = qu * qu * (3 - 2 * qu), nz = (b: number) => hash(qi, b % 8) * (1 - qs) + hash(qi + 1, b % 8) * qs;
-    const n = nz(b0) * (1 - sm) + nz(b0 + 1) * sm; v[i] = 1.5e5 * (1 + d / mid * 220) * (.35 + 1.65 * n * n);
+    const lvl = (b: number) => { const band = hash(Math.floor(row / 3), b % 8), a = hash(row, (b + 5) % 8); return band * band * band * .55 + a * a * a * a * .45; };
+    const n = lvl(b0) * (1 - sm) + lvl(b0 + 1) * sm, round = row % 25 === 0 ? 3.5 : row % 5 === 0 ? 1.4 : 1;
+    v[i] = 8.5e4 * (1 + d / mid * 140) * round * (.18 + 3 * n) * (.94 + .12 * hash(row, jm));
   }
   for (const w of heatWalls()) { const age = (((jm - w.from) % HC) + HC) % HC; if (age >= w.len) continue; const i = Math.round(w.price / HB) - r0; if (i < 1 || i >= v.length - 1) continue;
     const s = w.size * Math.min(1, (age + 1) / 6); v[i] = Math.max(v[i]!, s); v[i - 1] = Math.max(v[i - 1]!, s * .3); v[i + 1] = Math.max(v[i + 1]!, s * .3); }
@@ -189,16 +192,16 @@ function offscreen(w: number, h: number) {
   const cv = off?.cv ?? document.createElement('canvas'); cv.width = w; cv.height = h; const cx = cv.getContext('2d')!; off = { cv, cx, img: cx.createImageData(w, h) }; return off;
 }
 /** Per-second-equivalent notional of a heatmap column's trades (a column holds 7.5 s of the bar). */
-/** Landing preview only: the terminal's bubble size × HEAT_PREVIEW_SCALE so bubbles read clearly in the small card (terminal sizes unchanged). */
-export const HEAT_PREVIEW_SCALE = 2.2;
+/** Landing preview only: close to the terminal's own bubble size (× HEAT_PREVIEW_SCALE), so the card reads like the real tool (terminal sizes unchanged). */
+export const HEAT_PREVIEW_SCALE = 1.15;
 // Keeps the original 2px floor (before × scale) so small/large contrast survives in the card.
-export const heatBubble = (s: Pick<Sub, 'buy' | 'sell'>) => { const n = (s.buy + s.sell) / 3; return bubbleRadius(n, 4e4) > 0 ? Math.min(21, Math.max(2, Math.sqrt(n / 2e4))) * HEAT_PREVIEW_SCALE : 0; };
+export const heatBubble = (s: Pick<Sub, 'buy' | 'sell'>) => { const n = (s.buy + s.sell) / 3; return bubbleRadius(n, 6e4) > 0 ? Math.min(21, Math.max(2, Math.sqrt(n / 2e4))) * HEAT_PREVIEW_SCALE : 0; };
 export const heatBubbleRadii = () => heatSubs().map(heatBubble).filter(r => r > 0);
-function splitBubble(c: C, x: number, y: number, r: number, share: number, p: Pal) {
-  c.save(); c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.clip(); c.globalAlpha = .92;
-  c.fillStyle = p.down; c.fillRect(x - r, y - r, 2 * r, 2 * r); c.fillStyle = p.up; c.fillRect(x - r, y - r, 2 * r, 2 * r * share);
-  const gr = c.createRadialGradient(x - r * .35, y - r * .4, 0, x, y, r); gr.addColorStop(0, 'rgba(255,255,255,.55)'); gr.addColorStop(.55, 'rgba(255,255,255,.06)'); gr.addColorStop(1, 'rgba(0,0,0,.28)');
-  c.fillStyle = gr; c.fillRect(x - r, y - r, 2 * r, 2 * r); c.restore();
+// Flat trade dot in the dominant side's colour: translucent fill and a thin ring, no gloss or split.
+function tradeDot(c: C, x: number, y: number, r: number, share: number, p: Pal) {
+  const col = share >= .5 ? p.up : p.down;
+  c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fillStyle = alpha(col, .32); c.fill();
+  c.lineWidth = 1; c.strokeStyle = alpha(col, .85); c.stroke();
 }
 
 // ---------- footprint: real store + buildCandle per bar, cached for closed bars ----------
@@ -290,8 +293,8 @@ const draw: Record<ClipKind, (c: C, w: number, h: number, t: number, p: Pal, g: 
     const cx = (ci: number) => x1 - (cols - ci) * colW + colW / 2;
     // COB ladder: the latest column's depth, price-aligned on the right edge.
     if (shown >= cols) { const col = heatColumn(jm(jNow)); for (let ri = 0; ri < rows; ri++) { const v = col.v[Math.round(f.hi / HB) - 1 - ri - col.r0] ?? 0; if (!(v > 0)) continue; const pos = scalePos(v, HLO, HHI, 1), li = Math.round(pos * ls) * 3; c.fillStyle = `rgb(${lut[li]},${lut[li + 1]},${lut[li + 2]})`; c.globalAlpha = .9; c.fillRect(x1 - 2 - pos * 40, ri * bot / rows, pos * 40, Math.max(1, bot / rows)); } c.globalAlpha = 1; }
-    c.strokeStyle = alpha(p.fpText, .9); c.lineWidth = 1.25; c.beginPath(); for (let ci = 0; ci < shown; ci++) { const y = yOf(f, sb[jm(first + ci)]!.close); ci ? c.lineTo(cx(ci), y) : c.moveTo(cx(ci), y); } c.stroke();
-    for (let ci = 0; ci < shown; ci++) { const s = sb[jm(first + ci)]!, r = heatBubble(s); if (r > 0) splitBubble(c, cx(ci), yOf(f, s.vwap), r, s.buy / (s.buy + s.sell || 1), p); }
+    c.strokeStyle = alpha(p.fpText, .8); c.lineWidth = 1; c.beginPath(); for (let ci = 0; ci < shown; ci++) { const y = yOf(f, sb[jm(first + ci)]!.close); ci ? c.lineTo(cx(ci), y) : c.moveTo(cx(ci), y); } c.stroke();
+    for (let ci = 0; ci < shown; ci++) { const s = sb[jm(first + ci)]!, r = heatBubble(s); if (r > 0) tradeDot(c, cx(ci), yOf(f, s.vwap), r, s.buy / (s.buy + s.sell || 1), p); }
     c.fillStyle = p.heat; c.fillRect(x1, 0, w - x1, h); c.fillRect(0, bot, w, TAX);
     c.strokeStyle = p.heatGrid; c.beginPath(); c.moveTo(x1 + .5, 0); c.lineTo(x1 + .5, bot); c.moveTo(0, bot + .5); c.lineTo(w, bot + .5); c.stroke();
     c.font = `10px ${MONO}`; c.textBaseline = 'middle'; c.textAlign = 'left'; c.fillStyle = p.heatText;
