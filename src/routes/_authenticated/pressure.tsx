@@ -1,4 +1,4 @@
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { Lock, LockOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -7,15 +7,22 @@ import { parsePopoutQuery, isSyncMessage, SYNC_CHANNEL } from '@/lib/popout';
 import { readSavedTheme, applyTheme } from '@/lib/themes';
 import { STORAGE_KEY } from '@/lib/terminal-state';
 import type { TradeSource } from '@/lib/live-price';
+import { getToolEntitlement } from '@/lib/entitlement.functions';
+import { FREE, hasToolAccess } from '@/lib/membership';
+import { useToolEntitlement } from '@/hooks/use-tool-entitlement';
 
-export const Route = createFileRoute('/pressure')({
+export const Route = createFileRoute('/_authenticated/pressure')({
   validateSearch: (search: Record<string, unknown>) => parsePopoutQuery(search),
+  loader: () => getToolEntitlement().catch(() => ({ isAdmin: false, membership: FREE })),
   head: () => ({ meta: [{ title: 'Pressure — DepthLens' }, { name: 'description', content: 'Live candles, the Control & Attack bar and Price Pressure panes together on one DepthLens page.' }, { property: 'og:title', content: 'Pressure — DepthLens' }, { property: 'og:description', content: 'Follow candle pressure and buyer or seller control with live DepthLens charts.' }, { property: 'og:type', content: 'website' }, { name: 'twitter:card', content: 'summary' }] }),
   component: PressurePage,
 });
 
 function PressurePage() {
   const params = Route.useSearch();
+  const initialEntitlement = Route.useLoaderData();
+  const entitlement = useToolEntitlement(initialEntitlement);
+  const allowed = hasToolAccess(entitlement);
   const [symbol, setSymbol] = useState(params.symbol);
   const [minutes, setMinutes] = useState(params.tf);
   const [source, setSource] = useState<TradeSource>(params.source);
@@ -46,11 +53,11 @@ function PressurePage() {
   return <div className="flex h-dvh flex-col overflow-y-auto bg-t-bg text-t-text">
     <header className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-t-border bg-t-panel px-3 py-1 text-xs">
       <strong>Pressure</strong><span className="text-t-muted">{symbol} · {minutes}m · {source === 'bybit' ? 'Bybit' : 'Binance'}</span>
-      <span className={`ml-auto ${status === 'Live' ? 'text-t-up' : 'text-t-warning'}`} role="status">● {status}</span>
+      <span className={`ml-auto ${status === 'Live' && allowed ? 'text-t-up' : 'text-t-warning'}`} role="status">● {allowed ? status : 'Locked'}</span>
       <Button variant="ghost" size="icon" aria-label={follow ? 'Lock to this pair' : 'Follow the main window'} title={follow ? 'Lock to this pair' : 'Follow the main window'} onClick={() => { const next = !follow; followRef.current = next; setFollow(next); if (next) channelRef.current?.postMessage({ type: 'hello', tool: 'Price Pressure' }); }} className="size-6 text-t-muted">{follow ? <LockOpen /> : <Lock className="text-t-accent" />}</Button>
     </header>
     {!follow && <div role="status" className="shrink-0 border-b border-t-border bg-t-panel px-3 py-1 text-[11px] text-t-accent">Locked to {symbol}</div>}
     {mainClosed && <div role="status" className="shrink-0 border-b border-t-border bg-t-panel px-3 py-1 text-[11px] text-t-warning">Main window closed</div>}
-    <div className="flex min-h-[780px] flex-1 flex-col md:min-h-0"><PopoutChart symbol={symbol} minutes={minutes} source={source} theme={theme} onStatus={setStatus} /></div>
+    {allowed ? <div className="flex min-h-[780px] flex-1 flex-col md:min-h-0"><PopoutChart symbol={symbol} minutes={minutes} source={source} theme={theme} onStatus={setStatus} /></div> : <main className="flex flex-1 items-center justify-center p-6"><div className="max-w-sm text-center"><Lock className="mx-auto mb-4 size-8 text-t-accent"/><h1 className="text-xl font-semibold">Paid membership required</h1><p className="mt-2 text-sm text-t-muted">Price Pressure is available with an active paid plan. Your terminal and saved settings are still available.</p><Button asChild className="mt-5"><Link to="/terminal">Back to terminal</Link></Button></div></main>}
   </div>;
 }

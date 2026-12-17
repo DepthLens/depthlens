@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPaid, lockTools, nextEnd, planLabel, expiringSoon, toCsv, type Membership } from '@/lib/membership';
+import { isPaid, hasToolAccess, lockTools, nextEnd, planLabel, expiringSoon, toCsv, type Membership } from '@/lib/membership';
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');
 const DAY = 86_400_000;
@@ -23,6 +23,13 @@ describe('membership rules', () => {
     expect(isPaid(m({ plan: 'Monthly', ends_at: future, status: 'suspended' }), NOW)).toBe(false);
     expect(isPaid(m({ plan: 'Monthly', ends_at: new Date(NOW - 1).toISOString() }), NOW)).toBe(false);
   });
+  it('server entitlement permits only admins or an active paid membership', () => {
+    const future = new Date(NOW + DAY).toISOString();
+    expect(hasToolAccess({ isAdmin: true, membership: m({}) }, NOW)).toBe(true);
+    expect(hasToolAccess({ isAdmin: false, membership: m({}) }, NOW)).toBe(false);
+    expect(hasToolAccess({ isAdmin: false, membership: m({ plan: 'Monthly', ends_at: future }) }, NOW)).toBe(true);
+    expect(hasToolAccess({ isAdmin: false, membership: m({ plan: 'Monthly', ends_at: future, status: 'suspended' }) }, NOW)).toBe(false);
+  });
   it('warns three days before the end', () => {
     expect(expiringSoon(m({ plan: 'Weekly', ends_at: new Date(NOW + 2 * DAY).toISOString() }), NOW)).toBe(true);
     expect(expiringSoon(m({ plan: 'Weekly', ends_at: new Date(NOW + 5 * DAY).toISOString() }), NOW)).toBe(false);
@@ -36,5 +43,10 @@ describe('membership rules', () => {
   });
   it('CSV escapes commas and quotes', () => {
     expect(toCsv([{ a: 'x,y', b: 'say "hi"' }])).toBe('a,b\n"x,y","say ""hi"""');
+  });
+  it('CSV neutralizes user-supplied spreadsheet formulas', () => {
+    expect(toCsv([{ a: '=HYPERLINK("https://invalid")', b: '+SUM(1,2)', c: '-2+3', d: '@cmd' }])).toBe('a,b,c,d\n"\'=HYPERLINK(""https://invalid"")","\'+SUM(1,2)",\'-2+3,\'@cmd');
+    expect(toCsv([{ a: '  =1+1' }])).toBe("a\n'  =1+1");
+    expect(toCsv([{ a: -12.5 }])).toBe('a\n-12.5');
   });
 });

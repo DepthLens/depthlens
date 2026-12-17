@@ -12,10 +12,10 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
 import { Route as LoginRouteImport } from './routes/login'
-import { Route as PressureRouteImport } from './routes/pressure'
 import { Route as RegisterRouteImport } from './routes/register'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as AuthenticatedAdminRouteImport } from './routes/_authenticated/admin'
+import { Route as AuthenticatedPressureRouteImport } from './routes/_authenticated/pressure'
 import { Route as AuthenticatedTerminalRouteImport } from './routes/_authenticated/terminal'
 import { Route as PopoutPressureRouteImport } from './routes/popout/pressure'
 import { Route as PopoutPricePressureRouteImport } from './routes/popout/price-pressure'
@@ -34,11 +34,6 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
-const PressureRoute = PressureRouteImport.update({
-  id: '/pressure',
-  path: '/pressure',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const RegisterRoute = RegisterRouteImport.update({
   id: '/register',
   path: '/register',
@@ -52,6 +47,11 @@ const ResetPasswordRoute = ResetPasswordRouteImport.update({
 const AuthenticatedAdminRoute = AuthenticatedAdminRouteImport.update({
   id: '/admin',
   path: '/admin',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedPressureRoute = AuthenticatedPressureRouteImport.update({
+  id: '/pressure',
+  path: '/pressure',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedTerminalRoute = AuthenticatedTerminalRouteImport.update({
@@ -73,10 +73,10 @@ const PopoutPricePressureRoute = PopoutPricePressureRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
-  '/pressure': typeof PressureRoute
   '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
   '/admin': typeof AuthenticatedAdminRoute
+  '/pressure': typeof AuthenticatedPressureRoute
   '/terminal': typeof AuthenticatedTerminalRoute
   '/popout/pressure': typeof PopoutPressureRoute
   '/popout/price-pressure': typeof PopoutPricePressureRoute
@@ -84,10 +84,10 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
-  '/pressure': typeof PressureRoute
   '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
   '/admin': typeof AuthenticatedAdminRoute
+  '/pressure': typeof AuthenticatedPressureRoute
   '/terminal': typeof AuthenticatedTerminalRoute
   '/popout/pressure': typeof PopoutPressureRoute
   '/popout/price-pressure': typeof PopoutPricePressureRoute
@@ -97,10 +97,10 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
   '/login': typeof LoginRoute
-  '/pressure': typeof PressureRoute
   '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
   '/_authenticated/admin': typeof AuthenticatedAdminRoute
+  '/_authenticated/pressure': typeof AuthenticatedPressureRoute
   '/_authenticated/terminal': typeof AuthenticatedTerminalRoute
   '/popout/pressure': typeof PopoutPressureRoute
   '/popout/price-pressure': typeof PopoutPricePressureRoute
@@ -110,10 +110,10 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/login'
-    | '/pressure'
     | '/register'
     | '/reset-password'
     | '/admin'
+    | '/pressure'
     | '/terminal'
     | '/popout/pressure'
     | '/popout/price-pressure'
@@ -121,10 +121,10 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/login'
-    | '/pressure'
     | '/register'
     | '/reset-password'
     | '/admin'
+    | '/pressure'
     | '/terminal'
     | '/popout/pressure'
     | '/popout/price-pressure'
@@ -133,10 +133,10 @@ export interface FileRouteTypes {
     | '/'
     | '/_authenticated'
     | '/login'
-    | '/pressure'
     | '/register'
     | '/reset-password'
     | '/_authenticated/admin'
+    | '/_authenticated/pressure'
     | '/_authenticated/terminal'
     | '/popout/pressure'
     | '/popout/price-pressure'
@@ -146,7 +146,6 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
   LoginRoute: typeof LoginRoute
-  PressureRoute: typeof PressureRoute
   RegisterRoute: typeof RegisterRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   PopoutPressureRoute: typeof PopoutPressureRoute
@@ -176,13 +175,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/pressure': {
-      id: '/pressure'
-      path: '/pressure'
-      fullPath: '/pressure'
-      preLoaderRoute: typeof PressureRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/register': {
       id: '/register'
       path: '/register'
@@ -202,6 +194,13 @@ declare module '@tanstack/react-router' {
       path: '/admin'
       fullPath: '/admin'
       preLoaderRoute: typeof AuthenticatedAdminRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/pressure': {
+      id: '/_authenticated/pressure'
+      path: '/pressure'
+      fullPath: '/pressure'
+      preLoaderRoute: typeof AuthenticatedPressureRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/terminal': {
@@ -230,11 +229,13 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedAdminRoute: typeof AuthenticatedAdminRoute
+  AuthenticatedPressureRoute: typeof AuthenticatedPressureRoute
   AuthenticatedTerminalRoute: typeof AuthenticatedTerminalRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAdminRoute: AuthenticatedAdminRoute,
+  AuthenticatedPressureRoute: AuthenticatedPressureRoute,
   AuthenticatedTerminalRoute: AuthenticatedTerminalRoute,
 }
 
@@ -245,7 +246,6 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
   LoginRoute: LoginRoute,
-  PressureRoute: PressureRoute,
   RegisterRoute: RegisterRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   PopoutPressureRoute: PopoutPressureRoute,

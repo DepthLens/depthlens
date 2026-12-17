@@ -5,6 +5,7 @@ export type PaidPlan = Exclude<PlanName, 'Free'>;
 export const PLAN_DAYS: Record<PaidPlan, number> = { Weekly: 7, '15 Days': 15, Monthly: 30 };
 export type MemberStatus = 'active' | 'expired' | 'suspended';
 export type Membership = { plan: PlanName; status: MemberStatus; starts_at: string | null; ends_at: string | null; note?: string | null };
+export type ToolEntitlement = { isAdmin: boolean; membership: Membership };
 export const FREE: Membership = { plan: 'Free', status: 'active', starts_at: null, ends_at: null };
 const DAY = 86_400_000;
 
@@ -15,6 +16,8 @@ export function effectiveStatus(m: Membership, now = Date.now()): MemberStatus {
 }
 /** Paid tools unlock only with an active Weekly, 15 Days or Monthly plan. */
 export const isPaid = (m: Membership | null | undefined, now = Date.now()) => Boolean(m && m.plan !== 'Free' && effectiveStatus(m, now) === 'active');
+/** Evaluate only the membership snapshot returned by the authenticated server function. */
+export const hasToolAccess = (entitlement: ToolEntitlement, now = Date.now()) => entitlement.isAdmin || isPaid(entitlement.membership, now);
 export const daysLeft = (m: Membership, now = Date.now()) => m.ends_at ? Math.max(0, Math.ceil((Date.parse(m.ends_at) - now) / DAY)) : 0;
 export const expiringSoon = (m: Membership | null | undefined, now = Date.now()) => Boolean(m && isPaid(m, now) && m.ends_at && Date.parse(m.ends_at) - now <= 3 * DAY);
 export const fmtDate = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -43,6 +46,11 @@ export function lockTools(tools: Record<string, boolean>): Record<string, boolea
 export function toCsv(rows: Record<string, string | number | boolean | null>[]): string {
   if (!rows.length) return '';
   const keys = Object.keys(rows[0]!);
-  const esc = (v: unknown) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const esc = (v: unknown) => {
+    let s = v == null ? '' : String(v);
+    // Spreadsheet programs execute formula-leading user text even when quoted.
+    if (typeof v === 'string' && /^\s*[=+\-@]/.test(s)) s = `'${s}`;
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
   return [keys.join(','), ...rows.map(r => keys.map(k => esc(r[k])).join(','))].join('\n');
 }

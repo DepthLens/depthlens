@@ -90,7 +90,7 @@ After every change, add any new feature to the list in section 1.
 - The toolbar "Pressure" button (desktop and phone) opens /pressure?symbol&tf&source in a NEW TAB; /popout/pressure and /popout/price-pressure redirect there.
 - /pressure always shows, stacked: header, candles (~45%), Control & Attack strip, both Price Pressure panes — no section toggles. Own isolated chart, max 1 socket, same-origin BroadcastChannel "depthlens-sync" follow/lock.
 - Theme tokens must be converted to rgb (canvas) with fallbacks before reaching lightweight-charts; it cannot parse oklch.
-- Smoke: open /pressure?symbol=BTCUSDT&tf=1&source=bybit at 1000x700 and 390x844: "Loading candles..." then candles, strip text and both pane labels, live updates, 1 socket, no console errors.
+- Smoke: with a verified paid account open /pressure?symbol=BTCUSDT&tf=1&source=bybit at 1000x700 and 390x844: "Loading candles..." then candles, strip text and both pane labels, live updates, 1 socket, no console errors; Free/suspended accounts see the paid-membership lock and signed-out visitors go to login.
 - Tools menu "Tool windows": Pop-out window | Floating | Docked; tools without pop-out support use Floating.
 - /pressure shows only header, Control & Attack strip and the two Price Pressure panes; the candle series stays hidden (pane stretch 0.02, no price line/last-value label).
 - Default theme (legacy navy key): black/white chrome, bg #000000, panel #0D0D0D, border #2A2A2A; white primary/selected controls with black text, outlined ghost controls; color only where it carries meaning.
@@ -113,10 +113,10 @@ After every change, add any new feature to the list in section 1.
 - The Forex terminal was removed on purpose; /forex is not a page. Gold (XAUUSDT), Silver (XAGUSDT) and other TradFi perpetuals stay in the crypto terminal pair list with full tools.
 
 ## Accounts (Supabase Auth)
-- /terminal and /admin live under the `_authenticated` gate: logged-out or unverified users go to /login?returnTo=…, expired sessions show a short message. Landing, /login, /register, /reset-password and /pressure stay public.
+- /terminal, /admin and /pressure live under the `_authenticated` gate: logged-out or unverified users go to /login?returnTo=…, expired sessions show a short message. Landing, /login, /register and /reset-password stay public.
 - Private beta: access code checked only in the database (`redeem_beta_code`), saved as `profiles.beta_access`, asked once. Users can update only their display name; roles live in `user_roles`; /admin lists users and toggles beta access via admin-only functions.
 - Smoke: logged-out /terminal redirects to login; wrong password shows "Wrong email or password."
-- Memberships/Admin: /admin (server-checked is_admin, owner email only), plans Free/Weekly/15 Days/Monthly, paid tools locked with Upgrade for Free/expired, real plan label in Tools, plan line in profile menu/modal, 3-day ending notice.
+- Memberships/Admin: /admin (server-checked is_admin, owner email only), plans Free/Weekly/15 Days/Monthly, paid tools locked with Upgrade for Free/expired using a server-verified entitlement refreshed on membership changes, /pressure shows its chart only for the same paid entitlement, real plan label in Tools, plan line in profile menu/modal, 3-day ending notice.
 - First page: word-by-word headline, pulsing Open Terminal with hover sweep, live BTC/ETH/XAU price strip with up/down flashes, staggered tool reveals with side slide and tilt, counting stats, top progress line, sticky darkening header; all off for reduced motion.
 - Landing hero: copy (badge, headline, supporting line) → terminal-window product view (title bar with BTCUSDT/1m/live price/DEMO DATA, timeframe + tool strip, drawing rail, status footer) → Open Terminal / Explore the tools → Feeds/Data/Setup spec row; on phones it stacks in exactly that order. Hero motion: lp-rise reveals, one-time console rise and desktop mouse tilt.
 

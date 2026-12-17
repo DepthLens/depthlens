@@ -1,5 +1,12 @@
 # Roadmap
 
+## Selected security fixes
+- [x] Neutralize formulas in membership CSV exports.
+- [x] Require verified owner email for admin-role assignment and restrict role lookups to the caller or verified owner.
+- [x] Gate Terminal and Pressure with server-checked entitlements; refresh on membership changes and lock on verification failure.
+- [x] All 353 app tests, type checking, preview build, desktop/phone public-page checks and rescan pass; only the six resolved findings were marked fixed.
+- [ ] Enable leaked-password protection manually in Supabase Authentication settings; signed-in paid/suspension browser checks are unavailable because this user-managed Supabase project cannot supply an assistant session.
+
 ## Approved Heatmap appearance restoration
 - [x] Restore thin BTC rows, reject corrupted browser calibration, and preserve the selected time-window sizing.
 - [x] Reset price fit and center through Edit without changing menus or restoring Go to.

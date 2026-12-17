@@ -45,22 +45,24 @@ import { WM_KEY, wmInitial, restoreWm, closeWin, closeTool, type WinId, type WmS
 import { stripPopoutTools, isSyncMessage, SYNC_CHANNEL, type SyncMessage, buildPressureUrl } from '@/lib/popout';
 import { signOutApp } from '@/lib/session';
 import { useProfile } from '@/hooks/use-profile';
-import { FREE, daysLeft, effectiveStatus, expiringSoon, fmtDate, isPaid, lockTools, planLabel } from '@/lib/membership';
+import { FREE, daysLeft, effectiveStatus, expiringSoon, fmtDate, hasToolAccess, isPaid, lockTools, planLabel, type ToolEntitlement } from '@/lib/membership';
 import { ProfileModal } from '@/components/ProfileModal';
 import { UserAvatar } from '@/components/UserAvatar';
 import { isListedPerpetual, marketLabel, priceSpec, type ExchangeSymbol, type PriceSpec, type Quote } from '@/lib/market-data';
+import { useToolEntitlement } from '@/hooks/use-tool-entitlement';
 const TFS=[{label:'1m',min:1},{label:'5m',min:5},{label:'10m',min:10},{label:'15m',min:15},{label:'30m',min:30},{label:'1h',min:60},{label:'4h',min:240},{label:'1d',min:1440}];
 
-export function TerminalView() {
+export function TerminalView({ initialEntitlement }: { initialEntitlement: ToolEntitlement }) {
   const account=useProfile();
+  const entitlement=useToolEntitlement(initialEntitlement);
   const [rawState,setState]=useState(initialState);
-  // Paid tools need an active Weekly/15 Days/Monthly plan (admin always has access); saved switches are kept, only the view is locked.
+  // The server-verified snapshot controls access; saved switches are kept, only the view is locked.
   const [clock,setClock]=useState(()=>Date.now());
   useEffect(()=>{const id=setInterval(()=>setClock(Date.now()),60_000);return()=>clearInterval(id);},[]);
   const membership=account?.membership??FREE;
-  const toolsLocked=!account?.is_admin&&!isPaid(membership,clock);
+  const toolsLocked=!hasToolAccess(entitlement,clock);
   const state=useMemo(()=>toolsLocked?{...rawState,tools:lockTools(rawState.tools)}:rawState,[rawState,toolsLocked]);
-  const planText=account?.is_admin&&!isPaid(membership,clock)?'Admin':planLabel(membership,clock);
+  const planText=entitlement.isAdmin&&!isPaid(membership,clock)?'Admin':planLabel(membership,clock);
   const planEnd=membership.ends_at,planStatus=effectiveStatus(membership,clock);
   const myPlan=membership.plan!=='Free'&&planStatus==='expired'&&planEnd?`Your membership expired on ${fmtDate(planEnd)}`:membership.plan!=='Free'&&planStatus==='active'&&planEnd?`My plan: ${membership.plan} · active until ${fmtDate(planEnd)} (${daysLeft(membership,clock)} days left)`:`My plan: ${membership.plan}${planStatus==='suspended'?' · suspended':''}`;
   const endingSoon=expiringSoon(membership,clock);
