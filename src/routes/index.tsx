@@ -89,15 +89,15 @@ function Landing() {
     <div ref={rootRef} className="dl-site lp-site lp3 flex min-h-dvh flex-col">
       <a href="#main" className="lp3-skip">Skip to content</a>
       <header ref={headerRef} className="lp3-header sticky top-0 z-20">
-        <div className="lp3-wrap flex h-14 items-center gap-6">
-          <Link to="/" className="flex items-center gap-2.5" aria-label="DepthLens home">
+        <div className="lp3-wrap flex h-14 items-center gap-6 md:grid md:grid-cols-[1fr_auto_1fr]">
+          <Link to="/" className="flex items-center gap-2.5 md:justify-self-start" aria-label="DepthLens home">
             <span className="s-logo rounded-md"><img src={logo.url} alt="" className="size-7 rounded-md" /></span>
             <span className="text-[15px] font-semibold tracking-tight">Depth<span className="s-gold">Lens</span></span>
           </Link>
-          <nav aria-label="Sections" className="lp3-nav hidden items-center gap-6 md:flex">
+          <nav aria-label="Sections" className="lp3-nav hidden items-center gap-8 md:flex">
             <a href="#tools">Tools</a><a href="#pricing">Pricing</a><a href="mailto:depthlens.coy@gmail.com">Support</a>
           </nav>
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex items-center gap-2 md:justify-self-end">
             {account ? <>
               <button type="button" onClick={() => setShowProfile(true)} aria-label="Open profile" className="lp3-user flex min-w-0 items-center gap-2">
                 <UserAvatar path={account.avatar_url} name={userName} className="size-7 bg-[var(--s-surface)] text-xs text-[var(--s-gold)]" />
@@ -112,8 +112,9 @@ function Landing() {
         </div>
       </header>
       <main id="main" className="relative z-10 flex flex-1 flex-col">
+        <PriceTicker />
         <section className="lp-hero lp3-hero">
-          <div className="lp3-wrap lp3-hero-top">
+          <div className="lp3-wrap lp3-hero-grid">
             <div className="lp-hero-copy">
               <p className="lp3-enter lp3-eyebrow lp3-eyebrow-live" style={stagger(0)}><span className="lp3-live" aria-hidden />Order flow terminal · Binance USDT-M futures</p>
               <h1 className="lp3-enter lp3-h1" style={stagger(1)}>See the order flow behind every candle.</h1>
@@ -123,17 +124,16 @@ function Landing() {
                 <a href="#pricing" className="s-btn lp-btn-quiet h-11 px-6 text-[15px]">View pricing</a>
               </div>
             </div>
-            <dl className="lp3-facts">
-              {HERO_FACTS.map(([k, v], i) => <div key={k} className="lp3-enter" style={stagger(3 + i * 0.6)}><dt>{k}</dt><dd>{v}</dd></div>)}
-            </dl>
-          </div>
-          <div className="lp3-wrap">
-            <div className="lp3-enter lp3-enter-shot lp3-shot" style={stagger(4)}>
-              <Hero3DVisual className="h-[320px] w-full sm:h-[440px] lg:h-[540px]" />
+            <div className="lp3-enter lp3-enter-shot lp3-shot lp3-shot-split" style={stagger(3)}>
+              <Hero3DVisual className="h-[320px] w-full sm:h-[420px] lg:h-[480px]" />
             </div>
           </div>
+          <div className="lp3-wrap">
+            <dl className="lp3-facts lp3-facts-row">
+              {HERO_FACTS.map(([k, v], i) => <div key={k} className="lp3-enter" style={stagger(4 + i * 0.5)}><dt>{k}</dt><dd>{v}</dd></div>)}
+            </dl>
+          </div>
         </section>
-        <PriceTicker />
         <section id="tools" aria-labelledby="tools-title" className="lp3-section scroll-mt-16">
           <div className="lp3-wrap">
             <div className="lp3-head">
@@ -148,12 +148,12 @@ function Landing() {
         </section>
         <PricingSection />
         <section aria-labelledby="cta-title" className="lp3-cta">
-          <div className="lp3-wrap flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
+          <div className="lp3-wrap flex flex-col items-center gap-6 text-center">
             <div data-reveal>
               <h2 id="cta-title" className="lp3-h2">Open the terminal</h2>
               <p className="lp3-head-text mt-2">{account ? "Live Binance USDT-M data in your browser." : "Live Binance USDT-M data in your browser. Create an account to get started."}</p>
             </div>
-            <div data-reveal style={stagger(1)} className="flex flex-wrap gap-3">
+            <div data-reveal style={stagger(1)} className="flex flex-wrap justify-center gap-3">
               <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary lp3-btn-arrow h-11 px-6">Open Terminal <ArrowRight className="size-4" aria-hidden /></button>
               <a href="#pricing" className="s-btn s-btn-secondary h-11 px-6">See plans</a>
             </div>

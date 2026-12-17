@@ -8,7 +8,7 @@ export type ToolInfo = { kind: ClipKind; tool: string; name: string; title: stri
 export type Suite = { id: string; code: string; name: string; text: string; kinds: string[] };
 
 /** Landing tool explorer: one grouped tool list and one large preview panel (only the selected tool's preview runs).
- *  Phones show the list as a horizontal strip above the panel; desktop puts the list in a left column. */
+ *  The tool list is a tab strip above the panel; on desktop the preview sits left and its details in a right column. */
 export function ToolExplorer({ tools, suites, tags, onOpen }: { tools: ToolInfo[]; suites: Suite[]; tags: Record<string, string>; onOpen: (tool: string) => void }) {
   const [active, setActive] = useState<ClipKind>(tools[0]!.kind);
   const t = tools.find(x => x.kind === active) ?? tools[0]!;
@@ -48,9 +48,9 @@ export function ToolExplorer({ tools, suites, tags, onOpen }: { tools: ToolInfo[
               <p className="lp3-xmeta">{Icon && <Icon className="size-4" />}<span>{String(index + 1).padStart(2, '0')}</span>{t.name}</p>
               <h3 className="lp3-xtitle">{t.title}</h3>
               <p className="lp3-xtext">{t.text}</p>
-              <button type="button" onClick={() => onOpen(t.tool)} className="lp3-textlink mt-5">Open {t.name} in the terminal <ArrowRight className="size-4" aria-hidden /></button>
             </div>
             <ul className="lp3-xlist">{t.bullets.map((b, i) => <li key={b} style={{ '--i': i } as CSSProperties}>{b}</li>)}</ul>
+            <button type="button" onClick={() => onOpen(t.tool)} className="s-btn s-btn-secondary lp3-btn-arrow lp3-xopen h-10 px-4">Open {t.name} in the terminal <ArrowRight className="size-4" aria-hidden /></button>
           </div>
         </div>
       </section>
