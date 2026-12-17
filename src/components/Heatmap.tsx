@@ -199,8 +199,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       if ((first - 1) * span >= recordedOldestMs(Date.now(), symbol) && !peekRecordedPage(every, first - 1, Date.now(), symbol)) requestPage(every, first - 1);
       return { cols: out, complete };
     };
-    const recordedPair = useRecordedSymbol(symbol);
-  // Paused views and long live windows: a time-linear grid of only the visible slots plus margin.
+    // Paused views and long live windows: a time-linear grid of only the visible slots plus margin.
     const navColumns = (W: number): readonly Column[] => {
       const w = controls.current.windowMin, step = navStep(w), stepMs = step * 1000, follow = !navOn();
       const raw = nav.current.end ?? Date.now();
