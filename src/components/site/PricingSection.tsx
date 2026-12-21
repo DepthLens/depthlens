@@ -5,14 +5,14 @@ import { PLANS, perDay, planLink } from '@/lib/plans';
 const FEATURES = ['Full crypto futures terminal', 'Heatmap, Footprint, DOM, CVD', 'All order-flow tools', 'Desk support'];
 
 /** The same three memberships as the Profile menu, revealed with the landing-page rise animation.
- *  Every plan has the same features, so they are listed once beside the plans instead of on each card. */
+ *  Every plan has the same features, so they are listed once in a strip under the plans instead of on each card. */
 export function PricingSection() {
   const ref = useRef<HTMLElement>(null);
   useEffect(() => { const el = ref.current; if (!el) return; const io = new IntersectionObserver(([e]) => { if (e?.isIntersecting) { el.classList.add('lp-in'); io.disconnect(); } }, { threshold: .15 }); io.observe(el); return () => io.disconnect(); }, []);
   return (
     <section ref={ref} id="pricing" aria-labelledby="pricing-title" className="lp3-section scroll-mt-16">
       <div className="lp3-wrap">
-        <div className="lp-reveal lp3-head">
+        <div className="lp-reveal lp3-head lp3-head-c">
           <div>
             <p className="lp3-eyebrow">Memberships</p>
             <h2 id="pricing-title" className="lp3-h2">Pick your plan</h2>

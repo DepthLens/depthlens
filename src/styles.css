@@ -790,31 +790,48 @@ html.lp-smooth { scroll-behavior: smooth; }
   .lp3 .s-btn:active:not(:disabled), .au-site .s-btn:active:not(:disabled) { transform: none; }
 }
 
-/* ===== Site v3.2 placement (landing): ticker under the header, split hero (copy left, live console right),
-   facts as one row, tool tabs above a wide preview with details on the right, centred closing band. ===== */
-.lp3-hero-grid { display: grid; gap: 40px; padding-bottom: 40px; }
-@media (min-width: 1024px) { .lp3-hero-grid { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center; gap: 48px; padding-bottom: 56px; } }
-.lp3-hero { padding-top: 48px; }
-@media (min-width: 1024px) { .lp3-hero { padding-top: 64px; } }
-.lp3-shot.lp3-shot-split { margin-bottom: 0; border-bottom: 1px solid var(--s-hero-line); border-radius: 8px; }
-.lp3-facts.lp3-facts-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--s-hero-line); }
-.lp3-facts.lp3-facts-row > div { display: block; padding: 16px 16px 20px 0; border-bottom: 0; }
-.lp3-facts.lp3-facts-row > div:nth-child(even) { padding-left: 16px; border-left: 1px solid var(--s-hero-line); }
-.lp3-facts.lp3-facts-row dd { margin-top: 4px; }
+/* ===== Site v3.3 placement (landing): price strip on top, nav beside the logo, centred hero with the facts under
+   the buttons and a wide terminal console below, centred section heads, tool tabs over details (left) and preview
+   (right), plans in a row with what every plan includes underneath, closing band split. Positions only. ===== */
+.lp3-hero.lp3-hero-c { padding-top: 56px; }
+@media (min-width: 1024px) { .lp3-hero.lp3-hero-c { padding-top: 80px; } }
+.lp3-hero-c-copy { display: flex; flex-direction: column; align-items: center; text-align: center; padding-bottom: 48px; }
+@media (min-width: 1024px) { .lp3-hero-c-copy { padding-bottom: 56px; } }
+.lp3-hero-c .lp3-eyebrow { justify-content: center; }
+.lp3-hero-c .lp3-h1 { max-width: 20ch; margin-inline: auto; }
+.lp3-hero-c .lp3-lede { max-width: 38rem; margin-inline: auto; }
+.lp3-facts.lp3-facts-c { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; max-width: 860px; margin-top: 40px; border-top: 0; }
+.lp3-facts.lp3-facts-c > div { display: block; padding: 4px 12px 12px; border-bottom: 0; text-align: center; }
+.lp3-facts.lp3-facts-c dd { margin-top: 4px; }
 @media (min-width: 768px) {
-  .lp3-facts.lp3-facts-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .lp3-facts.lp3-facts-row > div + div { padding-left: 20px; border-left: 1px solid var(--s-hero-line); }
+  .lp3-facts.lp3-facts-c { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .lp3-facts.lp3-facts-c > div { padding: 2px 16px; }
+  .lp3-facts.lp3-facts-c > div + div { border-left: 1px solid var(--s-hero-line); }
 }
+.lp3-head.lp3-head-c { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+.lp3-head.lp3-head-c .lp3-head-text { max-width: 36rem; }
 .lp3-xopen { justify-self: start; }
 @media (min-width: 1024px) {
   .lp3-explorer { grid-template-columns: minmax(0, 1fr); }
-  .lp3-xnav { display: flex; align-items: stretch; gap: 0; padding: 0 12px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--lp3-line); }
+  .lp3-xnav { display: flex; justify-content: center; align-items: stretch; gap: 0; padding: 0 12px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--lp3-line); }
   .lp3-xgroup, .lp3-xgroup ul { display: contents; }
   .lp3-xgroup-head, .lp3-xbtn-tag { display: none; }
   .lp3-xbtn { width: auto; padding: 14px 14px 13px; white-space: nowrap; }
   .lp3-xbtn::before { left: 10px; right: 10px; top: auto; bottom: -1px; width: auto; height: 2px; transform: scaleX(0); }
   .lp3-xbtn[aria-pressed="true"]::before { transform: scaleX(1); }
   .lp3-xbtn:hover .lp3-xbtn-ico { transform: none; }
-  .lp3-xfade { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 32px; align-items: start; }
-  .lp3-xfade .lp3-xbody { grid-template-columns: minmax(0, 1fr); gap: 20px; margin-top: 0; }
+  .lp3-xfade { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 32px; align-items: center; }
+  .lp3-xfade > .lp-frame { grid-column: 2; grid-row: 1; }
+  .lp3-xfade .lp3-xbody { grid-column: 1; grid-row: 1; grid-template-columns: minmax(0, 1fr); gap: 20px; margin-top: 0; }
 }
+@media (min-width: 768px) {
+  .lp3-plans { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lp3-plan-incl { grid-column: 1 / -1; order: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px 28px; padding: 18px 28px; }
+  .lp3-plan-incl ul { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 24px; margin-top: 0 !important; }
+  .lp3-plan-incl ul > li { margin-top: 0 !important; }
+}
+.lp3-head.lp3-head-c .lp3-eyebrow { justify-content: center; }
+.lp3-plans > .lp3-plan-incl { order: 1; }
+.lp3-plan-incl .lp3-plan-incl-head { margin: 0; }
+#pricing .lp3-wrap > p:last-child { text-align: center; }
+.lp3 .lp-plan.lp3-plan > a.s-btn { margin-top: 28px; }
