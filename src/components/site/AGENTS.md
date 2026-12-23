@@ -12,7 +12,16 @@
 
 - Site v4 (Dec 21 2026, user asked for a complete landing redesign): `.lp4` classes in styles.css. Split hero with Hero3DVisual running to the right edge and PriceTicker variant="board"; spec numbers; ToolGrid (one card per tool with MiniClip, Heatmap large, last card wide) replaced ToolExplorer; three steps; PricingSection is a price table (one row per plan) beside the shared features. Login/register keep `.au-site`.
 
-## Site v5 landing (Dec 23)
+## Site v5 landing (Dec 23) — replaced by v6 below
 - Chart-first: the hero is one demo chart (`HeroChart.tsx` component, scene + painter in `src/lib/hero-scene.ts`, tested in `src/test/hero-chart.test.ts`). It plays once when first on screen and stops its rAF loop at the end; reduced motion draws the last frame.
 - Styles live in the "Site v5" block at the end of `src/styles.css` (`.lp5-*`). The v4 block, `ToolGrid.tsx` and `Hero3DVisual.tsx` were removed.
 - No invented stats or testimonials; every number in the hero is labelled demo data.
+
+## Site v6 landing (Dec 23)
+- Owner picked all three concepts ("teeno hi"); v6 merges them into one page: c3's trades→candle hero, c1's short scroll into that candle, c2's touchable terminal. Root class `lp6`; styles are the "Site v6" block at the end of `src/styles.css` (`.lp6-*`), which replaced the v5 block.
+- Data and painters: `src/lib/landing/world.ts` (one seeded world: 1-minute candles built from individual trades, footprint rows, a simulated order book with a held ask wall at 64,100 and a pulled bid wall at 64,000, whales, liquidations, Flow Radar marks; candle F = 14:24 is designed) and `src/lib/landing/scene.ts` (pure painters: `paintChart(ctx, w, h, paint)` draws every state from one `Cam`; `storyKeys`, `termCam`, `storyCam`, `heroAt`, `storyFacts`, `readouts`). No DOM access in either file.
+- Mount: `components/site/landing/mount-story.ts` (framework-free; sticky stage, scroll → progress, one rAF loop only while on screen, ResizeObserver, pointer/keyboard terminal, tool toggles, reduced-motion snapping; returns a cleanup) and `mount-page.ts` (plans day fill, closing countdown). React wrappers: `LandingStory.tsx`, `LandingPlans.tsx`, `LandingClose.tsx`, `OpenButton.tsx`; the five-tool list is in `tools.ts`.
+- JOIN 1: the hero builds candle F from its own trades; the footprint in the story is `world.candles[F].rows` built from the same trades, at the same price/position (the hero camera zooms into it, ticks cross-fade into cells). `heroCandle(world, 1)` must equal `world.candles[F]` (tested).
+- JOIN 2: the last story keyframe is `termCam(...)` itself, so the heatmap scene settles exactly into the terminal framing of the same series; the terminal then keeps running from candle F+1 (`liveAt`, 12 s per demo minute). Tested in `src/test/landing-scene.test.ts`.
+- Page text quotes numbers from `storyFacts(world)` (trade count, high, close, top footprint row, wall size as the ladder shows it), so text and chart cannot drift apart.
+- Auth/session, theme, ProfileModal, SiteFooter and head() behaviour in `routes/index.tsx` are unchanged; MiniClip/landing-clips are still used by login/register.
