@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { loadProfile, type Profile } from "@/lib/session";
 import { ProfileModal } from "@/components/ProfileModal";
@@ -7,11 +7,13 @@ import { UserAvatar } from "@/components/UserAvatar";
 import { applyTheme, readSavedTheme } from "@/lib/themes";
 import { STORAGE_KEY } from "@/lib/terminal-state";
 import logo from "@/assets/depthlens-logo.png.asset.json";
-import { SiteFooter } from "@/components/site/SiteFooter";
-import { useReveal } from "@/components/site/useReveal";
-import { LandingStory } from "@/components/site/landing/LandingStory";
-import { LandingPlans } from "@/components/site/landing/LandingPlans";
-import { LandingClose } from "@/components/site/landing/LandingClose";
+import { mountLanding } from "@/components/site/landing12/mount";
+import { LandingHero } from "@/components/site/landing12/LandingHero";
+import { LandingViews } from "@/components/site/landing12/LandingViews";
+import { LandingMore } from "@/components/site/landing12/LandingMore";
+import { LandingPlans } from "@/components/site/landing12/LandingPlans";
+import { LandingClose } from "@/components/site/landing12/LandingClose";
+import { LandingFooter } from "@/components/site/landing12/LandingFooter";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -33,6 +35,15 @@ export const Route = createFileRoute("/")({
   }),
   component: Landing,
 });
+
+const noSubscribe = () => () => {};
+/** false while React hydrates server-rendered HTML (already painted), true when the page is created on the client. */
+const useClientCreated = () =>
+  useSyncExternalStore(
+    noSubscribe,
+    () => true,
+    () => false,
+  );
 
 function Landing() {
   const navigate = useNavigate();
@@ -84,76 +95,90 @@ function Landing() {
   };
   const userName = account ? account.display_name || account.email.split("@")[0] || "Trader" : "";
   const rootRef = useRef<HTMLDivElement>(null);
-  useReveal(rootRef);
+  // Entrance reveals like the preview only when the page was created on the client; a server-rendered page keeps
+  // what is already on screen visible.
+  const clientCreated = useClientCreated();
+  const entrance = useRef(clientCreated);
+  // Layout effect: on a client-created page the reveal state is set before the first paint (no flash).
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    return el ? mountLanding(el, { entrance: entrance.current }) : undefined;
+  }, []);
   return (
-    <div ref={rootRef} className="dl-site lp-site lp3 lp6 flex min-h-dvh flex-col">
-      <a href="#main" className="lp3-skip">
-        Skip to content
-      </a>
-      <header className="lp6-header">
-        <div className="lp6-header-in">
-          <Link to="/" className="lp6-brand" aria-label="DepthLens home">
-            <img src={logo.url} alt="" className="lp6-logo" />
-            <span>DepthLens</span>
-          </Link>
-          <nav aria-label="Sections" className="lp6-nav">
-            <a href="#tools">Tools</a>
-            <a href="#pricing">Pricing</a>
-          </nav>
-          <div className="lp6-header-act">
-            {account ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setShowProfile(true)}
-                  aria-label="Open profile"
-                  className="lp6-user"
-                >
-                  <UserAvatar
-                    path={account.avatar_url}
-                    name={userName}
-                    className="size-7 bg-[var(--s-surface)] text-xs text-[var(--s-gold)]"
-                  />
-                  <span className="lp6-user-name">{userName}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => open(null)}
-                  className="lp6-btn lp6-btn-gold lp6-btn-sm"
-                >
-                  Open terminal
-                </button>
-              </>
-            ) : (
-              authReady && (
+    <>
+      <div ref={rootRef} className="lp12">
+        <a href="#main" className="lp12-skip">
+          Skip to content
+        </a>
+        <header className="lp12-nav">
+          <div className="lp12-nav-in">
+            <Link to="/" className="lp12-brand" aria-label="DepthLens home">
+              <img src={logo.url} alt="" width={28} height={28} />
+              <span>
+                Depth<b>Lens</b>
+              </span>
+            </Link>
+            <nav className="lp12-nav-links" aria-label="Sections">
+              <a href="#tools">Tools</a>
+              <a href="#plans">Plans</a>
+            </nav>
+            <div className="lp12-nav-act">
+              {account ? (
                 <>
-                  <Link to="/login" className="lp6-navlink">
-                    Log in
-                  </Link>
-                  <Link to="/register" className="lp6-btn lp6-btn-gold lp6-btn-sm">
-                    Register
-                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setShowProfile(true)}
+                    aria-label="Open profile"
+                    className="lp12-user"
+                  >
+                    <UserAvatar
+                      path={account.avatar_url}
+                      name={userName}
+                      className="lp12-avatar size-7 text-xs"
+                    />
+                    <span className="lp12-user-name">{userName}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => open(null)}
+                    className="lp12-btn lp12-btn-line lp12-btn-sm"
+                  >
+                    Open terminal
+                  </button>
                 </>
-              )
-            )}
+              ) : (
+                authReady && (
+                  <>
+                    <Link to="/login" className="lp12-nav-login">
+                      Log in
+                    </Link>
+                    <Link to="/register" className="lp12-btn lp12-btn-line lp12-btn-sm">
+                      Register
+                    </Link>
+                  </>
+                )
+              )}
+            </div>
           </div>
-        </div>
-      </header>
-      <main id="main" className="relative z-10 flex flex-1 flex-col">
-        <LandingStory onOpen={() => open(null)} />
-        <LandingPlans {...(account?.email ? { email: account.email } : {})} />
-        <LandingClose
-          onOpen={() => open(null)}
-          ready={!!account}
-          secondary={
-            account ? null : (
-              <Link to="/login" className="lp6-btn lp6-btn-line">
-                Log in
-              </Link>
-            )
-          }
-        />
-      </main>
+        </header>
+        <main id="main">
+          <LandingHero onOpen={() => open(null)} />
+          <LandingViews />
+          <LandingMore />
+          <LandingPlans {...(account?.email ? { email: account.email } : {})} />
+          <LandingClose
+            onOpen={() => open(null)}
+            secondary={
+              account ? null : (
+                <Link to="/register" className="lp12-btn lp12-btn-line">
+                  Register
+                </Link>
+              )
+            }
+          />
+        </main>
+        <LandingFooter logoUrl={logo.url} onOpenTool={open} />
+      </div>
       {showProfile && account && (
         <ProfileModal
           account={account}
@@ -163,7 +188,6 @@ function Landing() {
           onClose={() => setShowProfile(false)}
         />
       )}
-      <SiteFooter logoUrl={logo.url} onOpenTool={open} />
-    </div>
+    </>
   );
 }
