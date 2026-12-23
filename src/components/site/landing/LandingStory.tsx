@@ -68,7 +68,10 @@ export function LandingStory(props: OpenProps) {
             <p className="lp6-text">
               Buy and sell volume at every price, built from the same {f.trades} trades. At{" "}
               {fmtP(f.topRow)} sellers hit {fmtN(f.topBid, 2)} BTC into the bid while buyers lifted{" "}
-              {fmtN(f.topAsk, 2)}. That row is also the point of control.
+              {fmtN(f.topAsk, 2)}.{" "}
+              {f.poc === f.topRow
+                ? "That row is also the point of control."
+                : `The point of control, the most traded row, is ${fmtP(f.poc)}.`}
             </p>
             <p className="lp6-small">
               Bid × Ask, Delta or Volume modes · imbalances in bold · point of control outlined · 24

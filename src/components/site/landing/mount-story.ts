@@ -2,7 +2,11 @@
 // touchable terminal. Used by LandingStory.tsx (React) and by the standalone preview page. Returns a cleanup.
 import {
   DEFAULT_TOOLS,
+  LIVE_CANDLE_S,
+  LIVE_ON,
   candleTime,
+  createGfx,
+  storyMid,
   STORY,
   geom,
   heroAt,
@@ -17,12 +21,19 @@ import {
   fmtN,
   fmtP,
   type Cam,
+  type CanvasLike,
+  type Gfx,
   type Layout,
   type PaintOut,
   type Tools,
 } from "@/lib/landing/scene";
 
-const TERM_ON = 0.965;
+/** Progress from which the terminal takes pointer and keyboard input (just before the last keyframe). */
+const TERM_ON = (STORY.k[4] ?? 1) - 0.01;
+/** Text crossfade length (share of the story): short, so a stop almost never lands on half-faded text. */
+const XF = 0.014;
+/** Story height in viewports (desktop, phone). */
+const STORY_VH = [4.6, 4.4];
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 const smooth = (u: number) => {
   const x = clamp(u, 0, 1);
@@ -53,19 +64,19 @@ export function snapProgress(p: number) {
   return s === k.length - 1 ? 1 : (k[s] ?? 0);
 }
 
-/** Opacity of each overlay (hero text, three captions, terminal UI) at progress p. */
+/** Opacity of each overlay (hero text, three captions, terminal UI) at progress p. Each text stays at full strength
+ *  through its scene's hold and the first half of the move out; texts hand over at the move's midpoint. */
 export function overlayAlpha(p: number) {
-  const k = STORY.k,
-    hold = STORY.hold;
-  const win = (i: number) => {
-    const a = (k[i] ?? 0) - 0.05,
-      b = (hold[i] ?? 0) + 0.04;
-    return smooth((p - a) / 0.05) * (1 - smooth((p - b) / 0.05));
-  };
+  const inA = (q: number) => smooth((p - q) / XF);
+  const outA = (q: number) => 1 - smooth((p - (q - XF)) / XF);
   return {
-    hero: 1 - smooth((p - 0.02) / 0.05),
-    caps: [win(1), win(2), win(3)],
-    term: smooth((p - (TERM_ON - 0.03)) / 0.03),
+    hero: outA(storyMid(0)),
+    caps: [
+      inA(storyMid(0)) * outA(storyMid(1)),
+      inA(storyMid(1)) * outA(storyMid(2)),
+      inA(storyMid(2)) * outA(storyMid(3)),
+    ],
+    term: smooth((p - (TERM_ON - 0.03)) / 0.02),
   };
 }
 
@@ -88,8 +99,14 @@ export function mountStory(root: HTMLElement): () => void {
   const clockEl = root.querySelector<HTMLElement>("[data-lp-clock]");
 
   let L: Layout = stageLayout(1280, 800);
-  let keys: Cam[] = [];
   let dpr = 1;
+  const makeCanvas = (w: number, h: number): CanvasLike => {
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    return c;
+  };
+  let gfx: Gfx = createGfx(makeCanvas, 1);
   let docTop = 0;
   let lastW = 0,
     lastH = 0;
@@ -117,16 +134,19 @@ export function mountStory(root: HTMLElement): () => void {
     lastW = w;
     lastH = h;
     L = stageLayout(w, h);
-    keys = storyKeys(world, L);
     termSm = null;
-    dpr = Math.min(2, window.devicePixelRatio || 1);
+    const d = Math.min(2, window.devicePixelRatio || 1);
+    if (d !== dpr) {
+      dpr = d;
+      gfx = createGfx(makeCanvas, dpr); // sphere sprites are drawn at the screen's pixel ratio
+    }
     canvas!.width = Math.round(w * dpr);
     canvas!.height = Math.round(h * dpr);
     canvas!.style.width = w + "px";
     canvas!.style.height = h + "px";
     ctx = canvas!.getContext("2d") ?? ctx; // same context in browsers; re-read after the resize
     stage!.style.height = h + "px";
-    root.style.height = Math.round(h * (L.phone ? 4 : 4.2)) + "px";
+    root.style.height = Math.round(h * (L.phone ? STORY_VH[1]! : STORY_VH[0]!)) + "px";
     const s = stage!.style;
     s.setProperty("--tx", L.term.x + "px");
     s.setProperty("--ty", L.term.y + "px");
@@ -159,10 +179,11 @@ export function mountStory(root: HTMLElement): () => void {
       if (Math.abs(p - pS) < 0.0004) pS = p;
     } else pS = p;
     const on = pS >= TERM_ON;
-    if (on && !reduced) liveT += dt;
+    // the book keeps recording from the move into the heatmap on: the heatmap chapter and the terminal run live
+    if (pS >= LIVE_ON && !reduced) liveT += dt;
     const target = termCam(world, L.term, tools, liveT, L.phone);
     termSm = termSm && !reduced ? mixCam(termSm, target, 1 - Math.exp(-dt * 7)) : target;
-    const c = storyCam(keys, termSm, pS);
+    const c = storyCam(storyKeys(world, L, liveT), termSm, pS);
     const ha = heroAt(t, pS, reduced);
     c.tick *= ha.fade;
     c.prof *= ha.fade;
@@ -181,6 +202,7 @@ export function mountStory(root: HTMLElement): () => void {
       cross: on ? cross : null,
       inset: on ? inset : null,
       still: reduced,
+      gfx,
     });
     // overlays
     const a = overlayAlpha(pS);
@@ -208,7 +230,7 @@ export function mountStory(root: HTMLElement): () => void {
         insetX.style.top = b.y + "px";
       }
     }
-    if (on && (readAt < 0 || Math.abs(liveT - readAt) > 0.5)) {
+    if (on && (readAt < 0 || Math.abs(liveT - readAt) > 0.25)) {
       readAt = liveT;
       const r = readouts(world, liveT);
       for (const el of readEls) {
@@ -229,7 +251,12 @@ export function mountStory(root: HTMLElement): () => void {
       }
       if (clockEl) {
         const { last } = liveAt(liveT);
-        clockEl.textContent = "Replay 5\u00d7 \u00b7 " + candleTime(last) + " candle forming";
+        clockEl.textContent =
+          "Replay " +
+          Math.round(60 / LIVE_CANDLE_S) +
+          "\u00d7 \u00b7 " +
+          candleTime(last) +
+          " candle forming";
       }
     }
   }

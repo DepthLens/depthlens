@@ -3,22 +3,37 @@
 // terminal. The story camera ends exactly on the terminal camera, so the page reads as one continuous chart.
 // Pure functions of their inputs; nothing here touches the DOM. All data is seeded demo data from world.ts.
 import {
+  BROW,
   CPC,
   F,
   FP_STEP,
   HROW,
+  NROWS,
+  ROW0,
   WALL_ASK,
   WALL_BID,
   candleTime,
   createWorld as createWorldLocal,
-  hash,
   imbalances,
+  liqOf,
+  rowOf,
   rowsOf,
   type Candle,
   type FpRow,
   type Trade,
   type World,
 } from "./world";
+import { colorFor } from "@/lib/heatmap-data";
+import { bubbleBuyShare, bubbleRadius } from "@/lib/heatmap-bubbles";
+import { capBubbles } from "@/lib/heatmap-view";
+import { rowIndex } from "@/lib/dom-ladder";
+import {
+  formatLiq,
+  liqRadius,
+  mergeLiq,
+  type LiqBubble,
+  type LiqEvent,
+} from "@/lib/liquidation-data";
 
 export { F, WALL_ASK, WALL_BID, candleTime, createWorld } from "./world";
 export type { World, Candle } from "./world";
@@ -75,41 +90,187 @@ const INK = "#E6E9EE",
 const LINE = "rgba(160,175,195,0.13)";
 const MONO = "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
 const font = (px: number, w = 400) => w + " " + px + "px " + MONO;
-// order book heat scale: near-black, deep blue, teal, yellow, near-white
-const STOPS: [number, number, number, number][] = [
-  [0, 9, 12, 20],
-  [0.14, 12, 30, 64],
-  [0.32, 18, 76, 132],
-  [0.52, 26, 146, 160],
-  [0.72, 210, 196, 72],
-  [0.88, 252, 232, 150],
-  [1, 255, 250, 232],
-];
-const QN = 40;
-const QCOL: string[] = [];
-for (let q = 0; q <= QN; q++) {
-  const v = q / QN;
-  let c: number[] = [255, 250, 232];
-  for (let i = 1; i < STOPS.length; i++) {
-    const a = STOPS[i - 1]!,
-      b = STOPS[i]!;
-    if (v <= b[0]) {
-      const f = (v - a[0]) / (b[0] - a[0]);
-      c = [lerp(a[1], b[1], f), lerp(a[2], b[2], f), lerp(a[3], b[3], f)];
-      break;
-    }
-  }
-  QCOL.push("rgb(" + Math.round(c[0]!) + "," + Math.round(c[1]!) + "," + Math.round(c[2]!) + ")");
+
+// ---------------------------------------------------------------- heat texture and sphere sprites
+// The heat colours are the terminal's own scale (heatmap-data colorFor); the spheres copy the terminal's recipe
+// (Heatmap.tsx "Glossy volumetric spheres") and its sizing (heatmap-bubbles bubbleRadius, sqrt of notional, 3-21 px).
+const LUT = new Uint8Array(256 * 3);
+for (let i = 0; i < 256; i++) {
+  const c = colorFor(i / 255);
+  LUT[i * 3] = c[0];
+  LUT[i * 3 + 1] = c[1];
+  LUT[i * 3 + 2] = c[2];
 }
-const heatQ = (size: number) =>
-  Math.round(clamp(Math.pow(Math.log1p(size) / Math.log1p(220), 1.15), 0, 1) * QN);
+/** Book size (BTC on one 1 USD row) to heat scale 0..1. A concave curve, like a percentile scale: the thin book
+ *  reads blue, ordinary depth light blue to cyan, resting orders yellow, stalls and walls orange. */
+const HEAT_A = 0.6,
+  HEAT_B = 0.47,
+  HEAT_S0 = 0.55;
+export function heatLevel(size: number) {
+  return clamp(1 - HEAT_A * Math.pow(Math.max(0, size) + HEAT_S0, -HEAT_B), 0, 1);
+}
+/** A canvas the painters may draw into (an HTML canvas in the page, a node canvas when rendering frames). */
+export type CanvasLike = {
+  width: number;
+  height: number;
+  getContext(id: "2d"): CanvasRenderingContext2D | null;
+};
+/** Cached graphics owned by the page: the scrolling heat texture and the pre-rendered sphere sprites. */
+export type Gfx = {
+  make: (w: number, h: number) => CanvasLike;
+  dpr: number;
+  heat: HeatLayer | null;
+  sprites: Map<number, CanvasLike>;
+};
+export function createGfx(make: (w: number, h: number) => CanvasLike, dpr = 1): Gfx {
+  return { make, dpr, heat: null, sprites: new Map() };
+}
+
+const HW = 1024; // texture columns (85 candles)
+/** The book over time as a texture: one pixel per heat column (5 s) and per 1 USD row. Columns are painted once
+ *  and kept; when time runs past the right edge the texture shifts left and only the new columns are painted.
+ *  The forming column is repainted a few times a second as the book changes. */
+export class HeatLayer {
+  readonly cv: CanvasLike;
+  readonly ctx: CanvasRenderingContext2D;
+  readonly img: ImageData;
+  base = 0;
+  readonly stamp = new Float64Array(HW);
+  private readonly buf = new Float32Array(NROWS);
+  painted = 0;
+  constructor(make: (w: number, h: number) => CanvasLike) {
+    this.cv = make(HW, NROWS);
+    this.ctx = this.cv.getContext("2d")!;
+    this.img = this.ctx.createImageData(HW, NROWS);
+  }
+  /** Make columns [cA, cB] current; cB is the forming column when `forming`, drawn as the book stands at `tau`. */
+  update(world: World, cA: number, cB: number, forming: boolean, tau: number) {
+    cA = Math.max(0, Math.max(cA, cB - HW + 1));
+    if (cB < cA) return;
+    const d = this.img.data;
+    if (cA < this.base || cB >= this.base + HW) {
+      const nb =
+        cA < this.base
+          ? Math.max(0, cB - HW + 1)
+          : Math.max(0, Math.min(cA, cB - Math.floor(HW * 0.75)));
+      const sh = nb - this.base;
+      if (sh > 0 && sh < HW) {
+        for (let y = 0; y < NROWS; y++)
+          d.copyWithin(y * HW * 4, (y * HW + sh) * 4, (y + 1) * HW * 4);
+        this.stamp.copyWithin(0, sh);
+        this.stamp.fill(0, HW - sh);
+      } else this.stamp.fill(0);
+      this.base = nb;
+      this.dirty(0, HW);
+    }
+    let x0 = HW,
+      x1 = -1;
+    for (let col = cA; col <= cB; col++) {
+      const x = col - this.base;
+      const live = forming && col === cB;
+      // the forming column is repainted as its levels change (about 20 times per column)
+      const st = col * 64 + (live ? 1 + Math.floor(clamp(tau - col, 0, 0.999) * 20) : 0) + 1;
+      if (this.stamp[x] === st) continue;
+      this.stamp[x] = st;
+      world.column(col, this.buf, live ? tau : undefined);
+      const b = this.buf;
+      for (let k = 0; k < NROWS; k++) {
+        // resting size shows as a band a few rows tall that fades out (as heatmaps draw it at this zoom)
+        let v = b[k]!;
+        const n1 = 0.5 * Math.max(b[k - 1] ?? 0, b[k + 1] ?? 0),
+          n2 = 0.2 * Math.max(b[k - 2] ?? 0, b[k + 2] ?? 0);
+        if (n1 > v) v = n1;
+        if (n2 > v) v = n2;
+        const li = Math.round(heatLevel(v) * 255) * 3;
+        const o = ((NROWS - 1 - k) * HW + x) * 4;
+        d[o] = LUT[li]!;
+        d[o + 1] = LUT[li + 1]!;
+        d[o + 2] = LUT[li + 2]!;
+        d[o + 3] = 255;
+      }
+      this.painted++;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+    }
+    if (x1 >= x0) this.dirty(x0, x1 - x0 + 1);
+  }
+  private dirty(x: number, w: number) {
+    this.ctx.putImageData(this.img, 0, 0, x, 0, w, NROWS);
+  }
+}
+
+/** One glossy sphere, split by buy share (up colour fills from the top over the down colour). */
+function sphere(ctx: Ctx, x: number, y: number, r: number, share: number) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.fillStyle = rgba(DN, 1);
+  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  if (share > 0.02) {
+    ctx.fillStyle = rgba(UP, 1);
+    ctx.fillRect(x - r, y - r, r * 2, r * 2 * Math.min(1, share));
+  }
+  const shade = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
+  shade.addColorStop(0, "rgba(255,255,255,.3)");
+  shade.addColorStop(0.5, "rgba(255,255,255,0)");
+  shade.addColorStop(0.85, "rgba(0,0,0,.18)");
+  shade.addColorStop(1, "rgba(0,0,0,.5)");
+  ctx.fillStyle = shade;
+  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  if (r >= 2) {
+    const hl = ctx.createRadialGradient(
+      x - r * 0.35,
+      y - r * 0.4,
+      0,
+      x - r * 0.35,
+      y - r * 0.4,
+      r * 0.42,
+    );
+    hl.addColorStop(0, "rgba(255,255,255,.95)");
+    hl.addColorStop(0.35, "rgba(255,255,255,.55)");
+    hl.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = hl;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  ctx.restore();
+  ctx.strokeStyle = "rgba(0,0,0,.55)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(x, y, Math.max(0.5, r - 0.5), 0, Math.PI * 2);
+  ctx.stroke();
+}
+/** Draw a sphere from the sprite cache (radius in 0.5 px steps, buy share in twelfths). */
+function drawSphere(
+  ctx: Ctx,
+  gfx: Gfx | null | undefined,
+  x: number,
+  y: number,
+  r: number,
+  share: number,
+) {
+  if (!gfx) return sphere(ctx, x, y, r, share);
+  const rq = Math.max(1, Math.round(r * 2) / 2),
+    sq = Math.round(clamp(share, 0, 1) * 12);
+  const key = rq * 1000 + sq;
+  let sp = gfx.sprites.get(key);
+  if (!sp) {
+    const sz = Math.ceil((2 * rq + 2) * gfx.dpr);
+    sp = gfx.make(sz, sz);
+    const sc = sp.getContext("2d")!;
+    sc.setTransform(gfx.dpr, 0, 0, gfx.dpr, 0, 0);
+    sphere(sc, rq + 1, rq + 1, rq, sq / 12);
+    gfx.sprites.set(key, sp);
+  }
+  ctx.drawImage(sp as unknown as CanvasImageSource, x - rq - 1, y - rq - 1, 2 * rq + 2, 2 * rq + 2);
+}
 
 // ---------------------------------------------------------------- hero timing
 /** Seconds the hero takes to build candle F, then fold it, hold it, and start the replay again. */
 export const HERO = { BUILD: 24, FOLD: 1.2, HOLD: 4.2, RESET: 0.9, FLY: 2.5 };
 export const HERO_CYCLE = HERO.BUILD + HERO.FOLD + HERO.HOLD + HERO.RESET;
-/** Seconds per demo 1-minute candle in the live terminal (replay 5x). */
-export const LIVE_CANDLE_S = 12;
+/** Seconds per demo 1-minute candle once the book runs live (replay 10x). */
+export const LIVE_CANDLE_S = 6;
 
 /** Hero phase at time t (seconds). b = share of candle F's trades that have landed. */
 export function heroPhase(t: number) {
@@ -137,7 +298,19 @@ export function heroCandle(w: World, b = 1) {
 }
 function partialOf(cd: Candle, tr: Trade[]): Candle {
   if (!tr.length)
-    return { ...cd, trades: [], buy: 0, sell: 0, rows: [], h: cd.o, l: cd.o, c: cd.o, radar: null };
+    return {
+      ...cd,
+      trades: [],
+      buy: 0,
+      sell: 0,
+      rows: [],
+      h: cd.o,
+      l: cd.o,
+      c: cd.o,
+      radar: null,
+      liqL: 0,
+      liqS: 0,
+    };
   let h = -1e9,
     l = 1e9,
     buy = 0,
@@ -152,6 +325,7 @@ function partialOf(cd: Candle, tr: Trade[]): Candle {
   const prevCvd = cd.cvd - (cd.buy - cd.sell);
   return {
     ...cd,
+    ...liqOf(tr),
     h,
     l,
     c: tr[tr.length - 1]!.p,
@@ -192,6 +366,7 @@ export type Cam = {
   heat: number;
   heatBg: number;
   pline: number;
+  bub: number;
   domA: number;
   domB: number;
   domC: number;
@@ -239,6 +414,7 @@ const ZERO: Cam = {
   heat: 0,
   heatBg: 0,
   pline: 0,
+  bub: 0,
   domA: 0,
   domB: 0,
   domC: 0,
@@ -304,8 +480,9 @@ function heroWindow(w: World) {
 
 export type Layout = { w: number; h: number; phone: boolean; term: Rect };
 
-/** The four story keyframes: hero, footprint, DOM, heatmap. */
-export function storyKeys(world: World, L: Layout): Cam[] {
+/** The four story keyframes: hero, footprint, DOM, heatmap. The heatmap frame follows the live edge (`liveT`):
+ *  from the heatmap chapter on, the book keeps recording and the chart scrolls. */
+export function storyKeys(world: World, L: Layout, liveT = 0): Cam[] {
   const { w, h, phone } = L;
   const fk = world.candles[F]!;
   const axisW = phone ? 52 : 66;
@@ -417,7 +594,7 @@ export function storyKeys(world: World, L: Layout): Cam[] {
     domX: d1 + axisW + (phone ? 2 : 14),
     domW,
   };
-  // heatmap: the same book over time, candles fade to a price line
+  // heatmap: the same book over time; candles give way to the price line and the trade bubbles
   const bookW = phone ? 46 : 120;
   const h1 = phone ? w - axisW - bookW - 4 : w - axisW - bookW - 40;
   const hx0 = phone ? 0 : capW + 20;
@@ -425,6 +602,9 @@ export function storyKeys(world: World, L: Layout): Cam[] {
   const k3cw = (h1 - hx0) / span;
   const lo3 = 63905,
     hi3 = 64160;
+  const lv = liveAt(liveT);
+  // the live edge sits 1.5 candles from the right edge and moves continuously
+  const xF3 = h1 - (lv.last + lv.frac + 1 - F) * k3cw;
   const k3: Cam = {
     ...ZERO,
     x0: hx0,
@@ -432,17 +612,19 @@ export function storyKeys(world: World, L: Layout): Cam[] {
     x1: h1,
     y1: k1y1,
     axisW,
-    fx: 1 - (2.5 * k3cw) / (h1 - hx0),
+    fx: (xF3 - hx0) / (h1 - hx0),
     fy: 0.5,
     cw: k3cw,
     half: k3cw * 0.35,
     pp: (k1y1 - k1y0) / (hi3 - lo3),
     pC: (hi3 + lo3) / 2,
     hist: 1,
-    cand: 0.16,
+    fut: 1,
+    cand: 0,
     heat: 1,
     heatBg: 1,
     pline: 1,
+    bub: 1,
     domB: 1,
     domX: h1 + axisW + 2,
     domW: bookW,
@@ -455,10 +637,14 @@ export function storyKeys(world: World, L: Layout): Cam[] {
 
 /** Scroll progress (0..1) of the story at which each keyframe is reached, and held until. */
 export const STORY = {
-  ff: [0.004, 0.06],
-  k: [0, 0.27, 0.52, 0.76, 0.97],
-  hold: [0.05, 0.38, 0.6, 0.84, 1],
+  ff: [0.004, 0.09],
+  k: [0, 0.2, 0.45, 0.7, 0.95],
+  hold: [0.09, 0.33, 0.58, 0.84, 1],
 };
+/** Midpoint of the move out of scene s: where the text of one scene hands over to the next. */
+export const storyMid = (s: number) => ((STORY.hold[s] ?? 0) + (STORY.k[s + 1] ?? 1)) / 2;
+/** Progress from which the book keeps recording (the move into the heatmap and everything after it). */
+export const LIVE_ON = STORY.hold[2]!;
 
 export type Tools = {
   heatmap: boolean;
@@ -508,6 +694,97 @@ export function candleAt(w: World, i: number, liveT: number): Candle | null {
   return tr.length ? partialOf(cd, tr) : null;
 }
 
+// ---------------------------------------------------------------- the live stream
+/** Replay seconds at which a print of candle `i` at `f` lands (candle F + 1 opens at live time 0). Every live part of
+ *  the page (bubbles, footprint, DOM, price, CVD, profile, whale and liquidation marks) reads prints by this clock,
+ *  so one print shows everywhere in the same frame. */
+export const tradeT = (i: number, f: number) => (i - F - 1 + f) * LIVE_CANDLE_S;
+export type Print = { t: Trade; i: number; age: number };
+/** Prints of the last `win` seconds up to live time `liveT`, oldest first. */
+export function recentPrints(w: World, liveT: number, win: number): Print[] {
+  const { last } = liveAt(liveT);
+  w.ensure(last + 1);
+  const out: Print[] = [];
+  const i0 = Math.max(0, last - Math.ceil(win / LIVE_CANDLE_S) - 1);
+  for (let i = i0; i <= last; i++) {
+    const k = w.candles[i];
+    if (!k) continue;
+    for (const t of k.trades) {
+      const age = liveT - tradeT(i, t.f);
+      if (age >= -1e-9 && age <= win) out.push({ t, i, age: Math.max(0, age) });
+    }
+  }
+  return out;
+}
+
+/** How long a print flashes where it lands (replay seconds), and how fast a level refills after it was hit. */
+export const FLASH_S = 0.4;
+const REFILL_S = 1.6;
+/** Book rows (whole USD) a print takes from: a buy lifts the ask row at or above it, a sell hits the bid row at or
+ *  below it, as resting orders sit on whole-dollar prices. */
+export const askRowOf = (p: number) => Math.ceil(p - 1e-6);
+export const bidRowOf = (p: number) => Math.floor(p + 1e-6);
+
+/** The order book as the DOM ladder reads it at live time `liveT`: the book rows at that moment, minus what recent
+ *  prints took from them (refilling over a second or two), best bid and ask from the last print, and the flashes. */
+export type LiveBook = {
+  last: number;
+  lastBuy: boolean;
+  dir: number;
+  bestBid: number;
+  bestAsk: number;
+  /** size (BTC) on one whole-USD row on one side, after recent prints took from it */
+  ask(p: number): number;
+  bid(p: number): number;
+  prints: Print[];
+};
+const lbBuf = new Float32Array(NROWS);
+/** The ladders read the book with a softer re-quoting grain than the heatmap draws (see World.column). */
+export const DOM_GRAIN = 0.3;
+export function liveBook(w: World, liveT: number, still = false): LiveBook {
+  const { last, frac } = liveAt(liveT);
+  w.ensure(last + 1);
+  const tau = (last + frac) * CPC;
+  const col = Math.min(w.cols.length - 1, Math.floor(tau));
+  w.column(col, lbBuf, still ? undefined : tau, DOM_GRAIN);
+  const prints = recentPrints(w, liveT, 6);
+  const eatA = new Map<number, number>(),
+    eatB = new Map<number, number>();
+  for (const { t, age } of prints) {
+    const m = t.buy ? eatA : eatB;
+    const r = t.buy ? askRowOf(t.p) : bidRowOf(t.p);
+    m.set(r, (m.get(r) ?? 0) + t.q * Math.exp(-age / REFILL_S));
+  }
+  const lt = prints.length ? prints[prints.length - 1]!.t : null;
+  const k = candleAt(w, last, liveT) ?? w.candles[last - 1]!;
+  const lastP = lt ? lt.p : k.c;
+  const lastBuy = lt ? lt.buy : k.c >= k.o;
+  let dir = 0;
+  for (let j = prints.length - 1; j >= 0 && !dir; j--) {
+    const d = lastP - prints[j]!.t.p;
+    if (Math.abs(d) > 1e-6) dir = Math.sign(d);
+  }
+  const raw = (p: number) => {
+    const r = Math.round(p - ROW0);
+    return r >= 0 && r < NROWS ? lbBuf[r]! : 0;
+  };
+  const bestAsk = lastBuy ? lastP : r1(lastP + 0.1);
+  const bestBid = lastBuy ? r1(lastP - 0.1) : lastP;
+  return {
+    last: lastP,
+    lastBuy,
+    dir: dir || (lastBuy ? 1 : -1),
+    bestBid,
+    bestAsk,
+    ask: (p) => (p < bestAsk - 1e-6 ? 0 : Math.max(0, raw(p) - (eatA.get(p) ?? 0))),
+    bid: (p) => (p > bestBid + 1e-6 ? 0 : Math.max(0, raw(p) - (eatB.get(p) ?? 0))),
+    prints,
+  };
+}
+const r1 = (v: number) => Math.round(v * 10) / 10;
+
+/** Strength of the heatmap under the terminal's candles. */
+const TERM_HEAT = 0.82;
 /** Camera of the touchable terminal inside rect R. */
 export function termCam(
   w: World,
@@ -526,7 +803,8 @@ export function termCam(
     x1 = R.x + R.w - domW - axisW;
   const y0 = R.y + (phone ? 30 : 32),
     y1 = R.y + R.h - domH - timeH - cvdH - (tools.liq ? 30 : 6);
-  const cw = tools.footprint ? (phone ? 30 : 46) : phone ? 8.5 : 13;
+  // footprint on: wide candles with bid x ask numbers (the terminal's Fit footprint spacing)
+  const cw = tools.footprint ? (phone ? 66 : 104) : phone ? 8.5 : 13;
   const n = Math.floor((x1 - x0) / cw);
   const right = x1 - cw * (tools.footprint ? 1.2 : 3);
   const xF = right - (last - F) * cw;
@@ -558,9 +836,10 @@ export function termCam(
     hist: 1,
     fut: 1,
     cand: 1,
-    heat: tools.heatmap ? 0.34 : 0,
+    heat: tools.heatmap ? TERM_HEAT * (tools.footprint ? 0.5 : 1) : 0,
     heatBg: 0,
     pline: 0,
+    bub: tools.heatmap ? (tools.footprint ? 0.35 : 1) : 0,
     domC: tools.dom ? 1 : 0,
     domX: x1 + axisW,
     domW,
@@ -596,32 +875,36 @@ export function storyCam(keys: Cam[], term: Cam, p: number): Cam {
       const e = ease((p - a) / (b - a));
       cam = mixCam(K[s]!, K[s + 1]!, e);
       if (s === 0) {
-        // the trade stack turns into footprint cells near the end of the zoom
-        cam.tick = 1 - smooth((e - 0.5) / 0.4);
-        cam.cells = smooth((e - 0.6) / 0.35);
-        cam.nums = 0;
+        // the trade stack turns into footprint cells; the numbers count up and finish before the hold
+        cam.tick = 1 - smooth((e - 0.45) / 0.4);
+        cam.cells = smooth((e - 0.45) / 0.35);
+        cam.nums = smooth((e - 0.74) / 0.24);
         cam.lane = 1 - smooth(e / 0.25);
         cam.prof = 1 - smooth(e / 0.3);
         cam.heroLab = 1 - smooth(e / 0.15);
       }
       if (s === 2) {
-        cam.domA = 1 - smooth(e / 0.45);
-        cam.domB = smooth((e - 0.35) / 0.5);
-        cam.cells = 1 - smooth(e / 0.5);
-        cam.nums = 1 - smooth(e / 0.25);
+        // the ladder and the cells leave first, then the book over time, its price line and bubbles come in
+        cam.domA = 1 - smooth(e / 0.4);
+        cam.domB = smooth((e - 0.4) / 0.45);
+        cam.cells = 1 - smooth(e / 0.4);
+        cam.nums = 1 - smooth(e / 0.2);
+        cam.cand = 1 - smooth((e - 0.3) / 0.5);
+        cam.heat = smooth((e - 0.25) / 0.5);
+        cam.heatBg = cam.heat;
+        cam.pline = smooth((e - 0.5) / 0.4);
+        cam.bub = smooth((e - 0.5) / 0.4);
       }
       if (s === 3) {
-        cam.domB = 1 - smooth(e / 0.6);
+        cam.domB = 1 - smooth(e / 0.5);
         cam.domC = smooth((e - 0.4) / 0.6);
         cam.wallLab = 1 - smooth(e / 0.3);
+        cam.pline = 1 - smooth(e / 0.6);
       }
       break;
     }
     cam = K[s + 1]!;
   }
-  // footprint numbers count in once the candle is open
-  if (p > STORY.k[1]! - 0.04 && p < STORY.hold[1]! + 0.02)
-    cam.nums *= smooth((p - (STORY.k[1]! - 0.04)) / 0.07);
   return cam;
 }
 
@@ -638,6 +921,8 @@ export type Paint = {
   inset?: { i: number; p: number } | null;
   fpMode?: "ba" | "delta" | "vol";
   still?: boolean;
+  /** cached heat texture and sphere sprites (the page owns them); without it heat and spheres draw directly */
+  gfx?: Gfx | null;
 };
 
 /** Painting result: hero readout, and what the terminal needs for hit testing. */
@@ -733,13 +1018,23 @@ export function paintChart(ctx: Ctx, W: number, H: number, P: Paint): PaintOut {
   ctx.clip();
 
   // ---- heatmap
-  if (c.heat > 0.01) paintHeat(ctx, world, c, g, P, iA, iB, lastI);
+  if (c.heat > 0.01) paintHeat(ctx, world, c, g, P, iA, lastI);
 
   // ---- volume profile of the visible range
   if (c.vp > 0.01) paintVP(ctx, c, g, cand, iA, iB);
 
-  // ---- candles, footprint cells
+  // ---- price line over the heatmap, under the bubbles (as heatmap terminals draw it)
+  if (c.pline > 0.01) paintPriceLine(ctx, world, c, g, P, iA, iB, lastI);
+
+  // ---- trade bubbles over the heatmap, under the candles
+  if (c.bub > 0.01) paintBubbles(ctx, world, c, g, P, iA, iB, lastI);
+
+  // ---- candles, footprint cells (only the open candle shows cells; neighbours stay plain candles)
   const half = c.half;
+  // prints of the last moment, for the flash on the footprint cell each one lands in
+  const flashes =
+    c.fpc > 0.01 && c.fut > 0.01 && !P.still ? recentPrints(world, P.liveT, FLASH_S) : [];
+  const flashOf = (i: number) => flashes.filter((q) => q.i === i);
   for (let i = iA; i <= iB; i++) {
     if (i === F && (c.tick > 0.01 || c.heroLab > 0.01)) {
       if (c.cells < 0.01) continue;
@@ -755,39 +1050,21 @@ export function paintChart(ctx: Ctx, W: number, H: number, P: Paint): PaintOut {
       ? 1
       : clamp((x - c.cw * 0.47 - c.x0) / 24 + 1, 0, 1) *
         clamp((c.x1 - x - c.cw * 0.47) / 24 + 1, 0, 1);
-    const cellA = c.cells * a * edge;
-    if (cellA > 0.01)
-      paintCells(ctx, k, x, isF ? half : c.cw * 0.47, Y, c.pp, cellA, c.nums, fs, isF ? 1 : 0.55);
-    if (c.fpc > 0.01) paintFpCompact(ctx, k, x, c.cw, Y, c.pp, c.fpc * a);
+    const cellA = isF ? c.cells * a : 0;
+    if (cellA > 0.01) paintCells(ctx, k, x, half, Y, c.pp, cellA, c.nums, fs, 1);
+    const wideFp = c.fpc > 0.01 && c.cw >= 56;
+    if (wideFp) paintFpTerm(ctx, k, x, c.cw, Y, c.pp, c.fpc * a, flashOf(i), P.phone);
+    else if (c.fpc > 0.01) paintFpCompact(ctx, k, x, c.cw, Y, c.pp, c.fpc * a);
+    const plainW = Math.max(1, c.cw * 0.64);
     const bodyW =
-      cellA > 0.01
-        ? clamp(c.cw * 0.045, 4, 9)
+      c.cells > 0.01
+        ? lerp(plainW, clamp(c.cw * 0.045, 4, 9), c.cells)
         : c.fpc > 0.01
           ? lerp(c.cw * 0.62, 3, c.fpc)
-          : Math.max(1, c.cw * 0.64);
-    // neighbours whose cells are cut off by the plot edge fade out whole, body included
+          : plainW;
+    // neighbours cut off by the plot edge fade out whole
     const ca = (c.cand + (1 - c.cand) * c.cells) * a * (isF ? 1 - c.tick : lerp(1, edge, c.cells));
-    drawCandle(ctx, k, x, bodyW, Y, ca);
-  }
-
-  // ---- price line over the heatmap
-  if (c.pline > 0.01) {
-    ctx.strokeStyle = "rgba(244,246,250," + (0.92 * c.pline).toFixed(3) + ")";
-    ctx.lineWidth = 1.3;
-    ctx.beginPath();
-    let started = false;
-    const cA = Math.max(0, iA * CPC),
-      cB = Math.min(world.cols.length - 1, (Math.min(iB, F) + 1) * CPC - 1);
-    for (let col = cA; col <= cB; col++) {
-      const cl = world.cols[col]!;
-      const x = X(col / CPC - 0.5 + 0.5 / CPC),
-        y = Y(cl.mid);
-      if (!started) {
-        ctx.moveTo(x, y);
-        started = true;
-      } else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
+    drawCandle(ctx, k, x, bodyW, Y, ca * (wideFp ? 1 - c.fpc : 1));
   }
 
   // ---- whales, liquidation markers, radar
@@ -833,7 +1110,8 @@ export function paintChart(ctx: Ctx, W: number, H: number, P: Paint): PaintOut {
   ctx.moveTo(ax + 0.5, c.y0 - 12);
   ctx.lineTo(ax + 0.5, fullB + (c.timeH > 0 ? c.timeH : 0));
   ctx.stroke();
-  const lastK = cand(Math.min(lastI, iB)) ?? world.candles[F]!;
+  // a candle that has just opened has no print yet: the live price is still the previous close
+  const lastK = cand(Math.min(lastI, iB)) ?? cand(Math.min(lastI, iB) - 1) ?? world.candles[F]!;
   let lastP = lastK.c;
   if (c.tick > 0.01 || c.lane > 0.01) lastP = out.hero.c || lastP;
   const lastY = Y(lastP);
@@ -883,8 +1161,8 @@ export function paintChart(ctx: Ctx, W: number, H: number, P: Paint): PaintOut {
   // ---- DOM: aligned ladder (story), book profile (heatmap), terminal ladder
   if (c.domA > 0.01 || c.domB > 0.01) paintDomAligned(ctx, world, c, g, P, fs);
   if (c.domC > 0.01) {
-    if (phone) paintDomStrip(ctx, world, c, P, lastK);
-    else paintDomLadder(ctx, world, c, P, lastK);
+    if (phone) paintDomStrip(ctx, world, c, P);
+    else paintDomLadder(ctx, world, c, P);
   }
 
   // ---- terminal legend, crosshair, footprint inset
@@ -1035,7 +1313,182 @@ function paintFpCompact(
   ctx.fillRect(x - hw, Math.round(py) - 0.5, hw * 2, 1.5);
 }
 
+/** Footprint rows of a candle from its low row to its high row, every row present (a row no print reached yet
+ *  reads 0, never blank). */
+export function fullRows(k: Candle): FpRow[] {
+  if (!k.rows.length) return [];
+  const m = new Map(k.rows.map((r) => [r.p, r] as const));
+  const out: FpRow[] = [];
+  for (let p = rowOf(k.l); p <= rowOf(k.h) + 1e-9; p += FP_STEP)
+    out.push(m.get(p) ?? { p, bid: 0, ask: 0 });
+  return out;
+}
+const fpNum = (v: number) => (v <= 0 ? "0" : fmtN(v, v >= 100 ? 1 : 2));
+/** Terminal footprint with Footprint on (wide candles): a narrow candle on the left, bid x ask numbers at every
+ *  row with volume bars (sells left, buys right), diagonal imbalances bold, the point of control outlined. Each new
+ *  print flashes the cell it lands in; in the forming candle the numbers count up print by print. */
+function paintFpTerm(
+  ctx: Ctx,
+  k: Candle,
+  x: number,
+  cw: number,
+  Y: (p: number) => number,
+  pp: number,
+  a: number,
+  flash: Print[],
+  phone: boolean,
+) {
+  const rows = fullRows(k);
+  if (!rows.length || a <= 0.01) return;
+  const imb = imbalances(rows);
+  const L = x - cw * 0.45,
+    R = x + cw * 0.43;
+  const cx = L + 3.5;
+  const cL = L + 9,
+    mid = (cL + R) / 2;
+  let mx = 0.01,
+    poc = rows[0]!;
+  for (const r of rows) {
+    mx = Math.max(mx, r.bid, r.ask);
+    if (r.bid + r.ask > poc.bid + poc.ask) poc = r;
+  }
+  const rowH = FP_STEP * pp;
+  const gap = rowH > 8 ? 1 : 0;
+  const px = clamp(rowH * 0.5, 8.5, phone ? 9.5 : 10.5);
+  const showNums = rowH >= 9.5;
+  ctx.save();
+  ctx.globalAlpha = a;
+  for (let j = 0; j < rows.length; j++) {
+    const r = rows[j]!,
+      im = imb[j]!;
+    const ya = Y(r.p + FP_STEP) + gap,
+      yb = Y(r.p);
+    const rh = yb - ya;
+    ctx.fillStyle = "rgba(14,18,24,0.72)";
+    ctx.fillRect(cL, ya, R - cL, rh);
+    const wB = ((mid - cL - 1) * r.bid) / mx,
+      wA = ((R - mid - 1) * r.ask) / mx;
+    ctx.fillStyle = rgba(DN, im.sell ? 0.55 : 0.2 + 0.2 * (r.bid / mx));
+    ctx.fillRect(mid - 0.5 - wB, ya, wB, rh);
+    ctx.fillStyle = rgba(UP, im.buy ? 0.55 : 0.2 + 0.2 * (r.ask / mx));
+    ctx.fillRect(mid + 0.5, ya, wA, rh);
+    // the prints that just landed in this row
+    let fB = 0,
+      fA = 0;
+    for (const q of flash) {
+      if (rowOf(q.t.p) !== r.p) continue;
+      const v = 1 - q.age / FLASH_S;
+      if (q.t.buy) fA = Math.max(fA, v);
+      else fB = Math.max(fB, v);
+    }
+    if (fB > 0) {
+      ctx.fillStyle = "rgba(255,255,255," + (0.32 * fB).toFixed(3) + ")";
+      ctx.fillRect(cL, ya, mid - cL - 0.5, rh);
+    }
+    if (fA > 0) {
+      ctx.fillStyle = "rgba(255,255,255," + (0.32 * fA).toFixed(3) + ")";
+      ctx.fillRect(mid + 0.5, ya, R - mid - 0.5, rh);
+    }
+    if (showNums) {
+      const ym = (ya + yb) / 2 + 0.5;
+      ctx.font = font(px, im.sell || fB > 0.3 ? 600 : 400);
+      ctx.textAlign = "right";
+      ctx.fillStyle = im.sell ? "#FF9AA8" : fB > 0.3 ? "#FFFFFF" : "#D5DCE6";
+      ctx.fillText(fpNum(r.bid), mid - 4, ym);
+      ctx.font = font(px, im.buy || fA > 0.3 ? 600 : 400);
+      ctx.textAlign = "left";
+      ctx.fillStyle = im.buy ? "#7DF5C0" : fA > 0.3 ? "#FFFFFF" : "#D5DCE6";
+      ctx.fillText(fpNum(r.ask), mid + 4, ym);
+    }
+  }
+  // point of control
+  ctx.strokeStyle = "rgba(240,185,11,0.9)";
+  ctx.lineWidth = 1.2;
+  const pa = Y(poc.p + FP_STEP) + gap,
+    pb = Y(poc.p);
+  ctx.strokeRect(
+    Math.round(cL) + 0.5,
+    Math.round(pa) + 0.5,
+    Math.round(R - cL) - 1,
+    Math.max(2, Math.round(pb - pa) - 1),
+  );
+  // the candle, narrow, on the left
+  const up = k.c >= k.o,
+    col = up ? UP : DN;
+  ctx.fillStyle = rgba(col, 1);
+  const yh = Y(k.h),
+    yl = Y(k.l);
+  ctx.fillRect(Math.round(cx) - 0.5, yh, 1, Math.max(1, yl - yh));
+  const bt = Y(Math.max(k.o, k.c)),
+    bb = Y(Math.min(k.o, k.c));
+  ctx.fillRect(Math.round(cx - 2.5), Math.round(bt), 5, Math.max(1, Math.round(bb - bt)));
+  // delta under the candle
+  if (cw >= 80) {
+    const d = k.buy - k.sell;
+    txt(
+      ctx,
+      "\u0394 " + fmtS(d, 1),
+      mid,
+      Y(rows[0]!.p) + 10,
+      d >= 0 ? "#3FE0A0" : "#FF7A8E",
+      9.5,
+      500,
+      "center",
+    );
+  }
+  ctx.restore();
+}
+
+/** Heat column now (fractional) and the index of the forming column. */
+function liveCols(c: Cam, P: Paint, lastI: number) {
+  const now = c.fut > 0.01 ? (lastI + liveAt(P.liveT).frac) * CPC : (F + 1) * CPC;
+  return { now, forming: Math.min(Math.floor(now), Math.ceil(now) - 1) };
+}
+
 function paintHeat(
+  ctx: Ctx,
+  world: World,
+  c: Cam,
+  g: ReturnType<typeof geom>,
+  P: Paint,
+  iA: number,
+  lastI: number,
+) {
+  const gfx = P.gfx;
+  if (!gfx) return;
+  const { now, forming } = liveCols(c, P, lastI);
+  const colX = (col: number) => g.X(col / CPC - 0.5);
+  const cA = Math.max(0, iA * CPC, Math.floor(now) - HW + 2);
+  const xEnd = Math.min(c.x1 + 2, colX(now));
+  // first visible column (left edge of the plot)
+  let cS = cA;
+  while (cS < forming && colX(cS + 1) < c.x0) cS++;
+  if (cS > forming || xEnd <= c.x0) return;
+  const heat = (gfx.heat ??= new HeatLayer(gfx.make));
+  heat.update(world, cS, forming, c.fut > 0.01 && !P.still, now);
+  const pTop = ROW0 + NROWS * BROW;
+  const sx = cS - heat.base,
+    sw = now - cS;
+  ctx.save();
+  ctx.globalAlpha = c.heat;
+  // crisp columns once a column is a few pixels wide (as the terminal draws them), smooth when they are packed
+  ctx.imageSmoothingEnabled = c.cw / CPC < 2.5;
+  ctx.drawImage(
+    heat.cv as unknown as CanvasImageSource,
+    sx,
+    0,
+    Math.max(0.01, sw),
+    NROWS,
+    colX(cS),
+    g.Y(pTop),
+    xEnd - colX(cS),
+    g.Y(ROW0) - g.Y(pTop),
+  );
+  ctx.restore();
+}
+
+/** Price line through the last trade of every heat column, up to the newest print. */
+function paintPriceLine(
   ctx: Ctx,
   world: World,
   c: Cam,
@@ -1045,36 +1498,170 @@ function paintHeat(
   iB: number,
   lastI: number,
 ) {
-  const { X, Y } = g;
-  const liveCol = c.fut > 0.01 ? Math.floor((lastI + liveAt(P.liveT).frac) * CPC) : (F + 1) * CPC;
+  const { now, forming } = liveCols(c, P, lastI);
+  const colX = (col: number) => g.X(col / CPC - 0.5);
   const cA = Math.max(0, iA * CPC),
-    cB = Math.min(liveCol, (iB + 1) * CPC);
-  const lh = HROW * c.pp;
-  const sh = Math.max(1, Math.min(lh - 0.6, lh * 0.62 + 0.6));
-  const pLo = g.P(c.y1 + 10),
-    pHi = g.P(c.y0 - 10);
-  const colX = (col: number) => X(col / CPC - 0.5);
-  ctx.globalAlpha = c.heat;
-  const SEG = 6;
-  for (const o of world.orders) {
-    if (o.c1 <= cA || o.c0 > cB || o.p < pLo || o.p > pHi) continue;
-    const y = Y(o.p);
-    const a0 = Math.max(o.c0, cA),
-      a1 = Math.min(o.c1, cB);
-    const base = heatQ(o.size);
-    for (let s = Math.floor(a0 / SEG) * SEG; s < a1; s += SEG) {
-      const s0 = Math.max(a0, s),
-        s1 = Math.min(a1, s + SEG);
-      if (s1 <= s0) continue;
-      const mod = 0.8 + 0.4 * hash(Math.round(o.p * 10), s);
-      const q = clamp(Math.round(base * mod), 2, QN);
-      ctx.fillStyle = QCOL[q]!;
-      const xa = colX(s0),
-        xb = colX(s1);
-      ctx.fillRect(xa, y - sh / 2, xb - xa + 0.4, sh);
+    cB = Math.min(forming, (iB + 1) * CPC - 1);
+  ctx.strokeStyle = "rgba(240,243,248," + (0.9 * c.pline).toFixed(3) + ")";
+  ctx.lineWidth = 1.2;
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  let started = false;
+  for (let col = cA; col <= cB; col++) {
+    let y: number,
+      x = colX(col + 1);
+    if (col === forming) {
+      const k = candleAt(world, Math.floor(col / CPC), P.liveT);
+      if (!k) continue;
+      y = g.Y(k.c);
+      x = colX(now);
+    } else y = g.Y(world.cols[col]!.mid);
+    if (!started) {
+      ctx.moveTo(colX(col), y);
+      started = true;
+    }
+    ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+}
+
+// ---- trade bubbles: per heat column and 1 USD price bucket, like the terminal's per-column trade map
+type Agg = { col: number; b: number; buy: number; sell: number; pq: number; q: number };
+const aggCache = new WeakMap<Candle, Agg[]>();
+function aggsOf(k: Candle, trades: Trade[]): Agg[] {
+  const m = new Map<number, Agg>();
+  for (const t of trades) {
+    const col = k.i * CPC + Math.min(CPC - 1, Math.floor(t.f * CPC));
+    // 5 USD buckets centred on round levels, so a bid/ask bounce at a level stays one bubble
+    const b = Math.floor((t.p + FP_STEP / 2) / FP_STEP);
+    const key = col * 100000 + (b - 12000);
+    let a = m.get(key);
+    if (!a) m.set(key, (a = { col, b, buy: 0, sell: 0, pq: 0, q: 0 }));
+    if (t.buy) a.buy += t.q * t.p;
+    else a.sell += t.q * t.p;
+    a.pq += t.p * t.q;
+    a.q += t.q;
+  }
+  return [...m.values()].sort((x, y) => x.col - y.col || x.b - y.b);
+}
+/** Smallest aggregated print (USDT) that gets a bubble, as the terminal's "Min bubble size" setting. */
+export const MIN_BUBBLE = 150000;
+type Hit = {
+  x: number;
+  y: number;
+  radius: number;
+  price: number;
+  col: number;
+  buy: number;
+  sell: number;
+};
+/** Bubbles in view: the terminal's merge rule (same bucket, overlapping neighbours join) and cap. */
+export function bubblesIn(
+  world: World,
+  c: Cam,
+  g: ReturnType<typeof geom>,
+  liveT: number,
+  iA: number,
+  iB: number,
+  lastI: number,
+  scale: number,
+) {
+  const colX = (col: number) => g.X(col / CPC - 0.5);
+  let hits: Hit[] = [];
+  const lastAt = new Map<number, Hit>();
+  const { last, frac } = liveAt(liveT);
+  const xNow = g.X(last + frac - 0.5);
+  for (let i = Math.max(0, iA); i <= Math.min(iB, lastI); i++) {
+    const k = i <= F ? world.candles[i] : candleAt(world, i, liveT);
+    if (!k) continue;
+    let list: Agg[];
+    if (i > F && i === last)
+      list = aggsOf(
+        k,
+        k.trades.filter((t) => t.f <= frac),
+      );
+    else {
+      list = aggCache.get(k) ?? aggsOf(k, k.trades);
+      aggCache.set(k, list);
+    }
+    for (const a of list) {
+      const notional = a.buy + a.sell;
+      const r0 = bubbleRadius(notional, MIN_BUBBLE);
+      if (!r0) continue;
+      // the forming column's bubbles sit at the live edge, never past where the book has been drawn
+      const x = i > F && i === last ? Math.min(colX(a.col + 0.5), xNow) : colX(a.col + 0.5),
+        price = a.pq / a.q,
+        y = g.Y(price),
+        radius = r0 * scale;
+      if (x < c.x0 - radius || x > c.x1 + radius || y < c.y0 - radius || y > c.y1 + radius)
+        continue;
+      const prev = lastAt.get(a.b);
+      if (
+        prev &&
+        x - prev.x < prev.radius + radius &&
+        Math.abs(prev.y - y) < Math.max(prev.radius, radius)
+      ) {
+        const tot = prev.buy + prev.sell + notional;
+        prev.price = (prev.price * (prev.buy + prev.sell) + price * notional) / tot;
+        prev.buy += a.buy;
+        prev.sell += a.sell;
+        prev.x = (prev.x + x) / 2;
+        prev.y = g.Y(prev.price);
+        prev.radius = bubbleRadius(prev.buy + prev.sell, 0) * scale;
+        continue;
+      }
+      const hit: Hit = { x, y, radius, price, col: a.col, buy: a.buy, sell: a.sell };
+      hits.push(hit);
+      lastAt.set(a.b, hit);
     }
   }
-  ctx.globalAlpha = 1;
+  hits = capBubbles(hits, 600);
+  return hits;
+}
+function paintBubbles(
+  ctx: Ctx,
+  world: World,
+  c: Cam,
+  g: ReturnType<typeof geom>,
+  P: Paint,
+  iA: number,
+  iB: number,
+  lastI: number,
+) {
+  // the terminal keeps the real terminal's sizes; the heatmap chapter (no candles, closer look) draws them larger
+  const term = clamp(c.cw / 11, 0.75, 1.1),
+    chapter = clamp(c.cw / 6.5, 1, 1.7);
+  const scale = (P.phone ? 0.8 : 1) * lerp(chapter, term, clamp(c.cand, 0, 1));
+  const hits = bubblesIn(world, c, g, P.liveT, iA, iB, lastI, scale);
+  if (!hits.length) return;
+  ctx.save();
+  ctx.globalAlpha = c.bub;
+  // trade path behind the spheres: up colour where price rises, down colour where it falls
+  const path = [...hits].sort((m, n) => m.col - n.col || m.x - n.x);
+  ctx.lineWidth = 1.5;
+  ctx.lineJoin = "round";
+  ctx.globalAlpha = 0.9 * c.bub;
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1]!,
+      b = path[i]!;
+    ctx.strokeStyle =
+      b.price > a.price
+        ? rgba(UP, 1)
+        : b.price < a.price
+          ? rgba(DN, 1)
+          : b.buy >= b.sell
+            ? rgba(UP, 1)
+            : rgba(DN, 1);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = c.bub;
+  const order = [...hits].sort((m, n) => n.radius - m.radius);
+  for (const h of order)
+    drawSphere(ctx, P.gfx, h.x, h.y, h.radius, bubbleBuyShare({ buy: h.buy, sell: h.sell }));
+  ctx.restore();
 }
 
 function paintVP(
@@ -1124,8 +1711,19 @@ function paintVP(
   }
   const maxW = (c.x1 - c.x0) * 0.24;
   const a = c.vp;
+  // over the heatmap the profile sits on a dark backing so its bars stay readable
+  const onHeat = clamp(c.heat * 1.2, 0, 1);
   const yA = g.Y(keys[hi]! + bin),
     yB = g.Y(keys[lo]!);
+  if (onHeat > 0.01) {
+    ctx.fillStyle = "rgba(8,11,16," + (0.62 * a * onHeat).toFixed(3) + ")";
+    ctx.fillRect(
+      c.x1 - maxW - 6,
+      g.Y(keys[keys.length - 1]! + bin),
+      maxW + 6,
+      g.Y(keys[0]!) - g.Y(keys[keys.length - 1]! + bin),
+    );
+  }
   ctx.fillStyle = "rgba(150,165,185," + (0.05 * a).toFixed(3) + ")";
   ctx.fillRect(c.x1 - maxW - 6, yA, maxW + 6, yB - yA);
   for (let j = 0; j < keys.length; j++) {
@@ -1139,7 +1737,7 @@ function paintVP(
     ctx.fillStyle =
       k === poc
         ? "rgba(240,185,11," + (0.8 * a).toFixed(3) + ")"
-        : "rgba(150,165,185," + ((inVA ? 0.34 : 0.15) * a).toFixed(3) + ")";
+        : "rgba(150,165,185," + ((inVA ? 0.34 : 0.15) * (1 + onHeat * 0.8) * a).toFixed(3) + ")";
     ctx.fillRect(c.x1 - bw, ya, bw, bh);
   }
   ctx.font = font(10, 500);
@@ -1201,6 +1799,32 @@ function liqMax(cand: (i: number) => Candle | null, iA: number, iB: number) {
   return m;
 }
 
+/** Smallest liquidation (USDT) drawn as a bubble on the chart. */
+export const LIQ_MIN = 50000;
+const liqCache = new WeakMap<Candle, LiqBubble[]>();
+/** Liquidation bubbles of a candle, from its forced prints, merged as the terminal merges them (same side within
+ *  2 s and 5 ticks). Prints are timed on the demo's 1-minute clock. */
+export function liqBubbles(k: Candle): LiqBubble[] {
+  const hit = liqCache.get(k);
+  if (hit) return hit;
+  const ev: LiqEvent[] = [];
+  k.trades.forEach((t, j) => {
+    if (!t.liq) return;
+    const time = Math.round((k.i + t.f) * 60000);
+    ev.push({
+      id: k.i + ":" + j,
+      time,
+      side: t.buy ? "short" : "long",
+      price: t.p,
+      qty: t.q,
+      notional: t.q * t.p,
+    });
+  });
+  const out = mergeLiq(ev, 0.1);
+  liqCache.set(k, out);
+  return out;
+}
+
 function paintLiqMarks(
   ctx: Ctx,
   c: Cam,
@@ -1209,32 +1833,32 @@ function paintLiqMarks(
   iA: number,
   iB: number,
 ) {
-  const mx = liqMax(cand, iA, iB);
+  const sc = clamp(c.cw / 22, 0.42, 0.8);
+  ctx.save();
   for (let i = iA; i <= iB; i++) {
     const k = cand(i);
-    if (!k) continue;
+    if (!k || !(k.liqL + k.liqS)) continue;
     const x = g.X(i);
-    if (k.liqL > mx * 0.75) {
-      const s = 3 + 2.5 * (k.liqL / mx),
-        y = g.Y(k.l) + 5;
-      ctx.fillStyle = rgba(DN, 0.9 * c.liq);
+    for (const b of liqBubbles(k)) {
+      if (b.notional < LIQ_MIN) continue;
+      const r = liqRadius(b.notional) * sc,
+        y = g.Y(b.price);
+      ctx.globalAlpha = 0.45 * c.liq;
+      ctx.fillStyle = rgba(b.liq === "short" ? UP : DN, 1);
       ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(x - s, y + s * 1.5);
-      ctx.lineTo(x + s, y + s * 1.5);
+      ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
-    }
-    if (k.liqS > mx * 0.75) {
-      const s = 3 + 2.5 * (k.liqS / mx),
-        y = g.Y(k.h) - 5;
-      ctx.fillStyle = rgba(UP, 0.9 * c.liq);
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(x - s, y - s * 1.5);
-      ctx.lineTo(x + s, y - s * 1.5);
-      ctx.fill();
+      ctx.globalAlpha = 0.9 * c.liq;
+      ctx.strokeStyle = "rgba(230,233,238,0.85)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      if (r >= 12) {
+        ctx.globalAlpha = c.liq;
+        txt(ctx, formatLiq(b.notional), x, y + 0.5, "#FFFFFF", 9, 600, "center");
+      }
     }
   }
+  ctx.restore();
 }
 
 function paintLiqBars(
@@ -1599,8 +2223,20 @@ function paintHero(
         ctx.fillStyle = rgba(col, 0.3 * c.lane);
         ctx.fillRect(x + mw / 2, y - 0.5, trail, 1);
       }
-      ctx.fillStyle = rgba(col, 0.95 * c.lane);
-      ctx.fillRect(x - mw / 2, y - mh / 2, mw, mh);
+      if (settle < 0.5) {
+        // in flight a print is a small sphere (same recipe as the heatmap bubbles); it flattens into its tick
+        const r = lerp(
+          clamp(2.2 + Math.sqrt(t.q) * 3.2, 2.5, 10) * (P.phone ? 0.85 : 1),
+          tH / 2 + 1,
+          settle * 2,
+        );
+        ctx.globalAlpha = c.lane;
+        drawSphere(ctx, P.gfx, x, y, r, t.buy ? 1 : 0);
+        ctx.globalAlpha = 1;
+      } else {
+        ctx.fillStyle = rgba(col, 0.95 * c.lane);
+        ctx.fillRect(x - mw / 2, y - mh / 2, mw, mh);
+      }
       if (t.q >= 2 && settle < 1) {
         ctx.font = font(fs - 1, 500);
         ctx.textAlign = "left";
@@ -1640,29 +2276,28 @@ function paintHero(
   return { n: landed.length, buy: k.buy, sell: k.sell, c: k.c, h: k.h, l: k.l, o: k.o };
 }
 
-// ---- DOM
-function groupBook(world: World, col: number, t: number) {
-  const b = world.bookAt(col);
-  const g = (m: Map<number, number>) => {
-    const o = new Map<number, number>();
-    for (const [p, s] of m) {
-      const k = Math.floor(p / FP_STEP + 1e-9) * FP_STEP;
-      o.set(k, (o.get(k) ?? 0) + s);
+// ---- DOM: the ladder reads the same book rows as the heatmap
+const colBuf = new Float32Array(NROWS),
+  colBuf0 = new Float32Array(NROWS);
+/** The book at column `col` grouped in FP_STEP rows from a price (the story's ladder, aligned to the chart rows).
+ *  `tau` is the moment the small levels are read at (they breathe); walls (over 100 BTC) always read the column's
+ *  own numbers, so the page text can quote them. */
+export function groupBook(world: World, col: number, tau?: number) {
+  world.column(col, colBuf0, undefined, DOM_GRAIN);
+  if (tau === undefined) colBuf.set(colBuf0);
+  else world.column(col, colBuf, tau, DOM_GRAIN);
+  const size = (k: number) => {
+    let s0 = 0,
+      s1 = 0;
+    for (let p = k; p < k + FP_STEP - 1e-9; p += BROW) {
+      const r = Math.round((p - ROW0) / BROW);
+      if (r < 0 || r >= NROWS) continue;
+      s0 += colBuf0[r]!;
+      s1 += colBuf[r]!;
     }
-    return o;
+    return s0 > 100 ? s0 : s1;
   };
-  const asks = g(b.asks),
-    bids = g(b.bids);
-  // a little resting size everywhere, refreshed a few times a second
-  const tick = Math.floor(t * 3);
-  // walls (over 100 BTC) show their exact resting size, so the page text can quote the ladder
-  const size = (m: Map<number, number>, k: number) => {
-    const base = m.get(k) ?? 0;
-    return base > 100
-      ? base
-      : base + 0.15 + 2.4 * Math.pow(hash(Math.round(k), (tick >> 1) + col), 2.2);
-  };
-  return { asks, bids, size };
+  return { size };
 }
 
 function paintDomAligned(
@@ -1673,9 +2308,21 @@ function paintDomAligned(
   P: Paint,
   fs: number,
 ) {
+  // the DOM chapter shows the book at the close of candle F (small levels breathe, walls hold their number);
+  // the heatmap chapter's book profile is the live book
+  const live = c.domB > c.domA && c.fut > 0.01;
   const col = (F + 1) * CPC - 1;
-  const last = world.candles[F]!.c;
-  const B = groupBook(world, col, P.still ? 0 : P.t);
+  const lb = live ? liveBook(world, P.liveT, P.still) : null;
+  const B = lb
+    ? null
+    : groupBook(world, col, P.still ? undefined : col + ((P.t * 0.3) % 1) * 0.998);
+  const size = (p: number) => {
+    if (!lb) return B!.size(p);
+    let s0 = 0;
+    for (let q = p; q < p + FP_STEP; q++) s0 += lb.ask(q) + lb.bid(q);
+    return s0;
+  };
+  const last = lb ? lb.last : world.candles[F]!.c;
   const x = c.domX,
     w = c.domW;
   const pLo = g.P(c.y1),
@@ -1683,8 +2330,7 @@ function paintDomAligned(
   const rowH = FP_STEP * c.pp;
   let maxS = 30;
   for (let p = Math.floor(pLo / FP_STEP) * FP_STEP; p <= pHi; p += FP_STEP) {
-    const side = p >= last ? 1 : -1;
-    maxS = Math.max(maxS, B.size(side > 0 ? B.asks : B.bids, p));
+    maxS = Math.max(maxS, size(p));
   }
   const aA = c.domA,
     aB = c.domB;
@@ -1731,7 +2377,7 @@ function paintDomAligned(
       }
       continue;
     }
-    const s = B.size(ask ? B.asks : B.bids, p);
+    const s = size(p);
     const wall = s > 60;
     const barMax = aA > 0.5 ? w * 0.52 : w - 6;
     const bw = Math.max(1, Math.min(1, s / maxS) * barMax);
@@ -1758,11 +2404,38 @@ function paintDomAligned(
   ctx.restore();
 }
 
-function paintDomLadder(ctx: Ctx, world: World, c: Cam, P: Paint, lastK: Candle) {
+/** One grouped side of the live ladder: `n` rows of FP_STEP from the best price outward, as the terminal groups
+ *  them (asks up, bids down), each with its size, the flash of the prints that just hit it and what they traded. */
+export type LadderRow = { p: number; s: number; flash: number; hit: number };
+const DOM_G = FP_STEP;
+export function ladderSide(lb: LiveBook, n: number, ask: boolean, still: boolean): LadderRow[] {
+  const start = ask ? rowIndex(lb.bestAsk, DOM_G, false) : rowIndex(lb.bestBid, DOM_G, true);
+  const rows: LadderRow[] = [];
+  for (let k = 0; k < n; k++) {
+    const idx = ask ? start + k : start - k;
+    let s = 0;
+    if (ask) for (let p = idx * DOM_G - DOM_G + 1; p <= idx * DOM_G; p++) s += lb.ask(p);
+    else for (let p = idx * DOM_G; p < idx * DOM_G + DOM_G; p++) s += lb.bid(p);
+    rows.push({ p: idx * DOM_G, s, flash: 0, hit: 0 });
+  }
+  if (!still)
+    for (const { t, age } of lb.prints) {
+      if (t.buy !== ask || age > 0.9) continue;
+      const idx = rowIndex(t.p, DOM_G, !ask);
+      const k = ask ? idx - start : start - idx;
+      const r = rows[k];
+      if (!r) continue;
+      if (age < FLASH_S) r.flash = Math.max(r.flash, 1 - age / FLASH_S);
+      r.hit += t.q;
+    }
+  return rows;
+}
+/** Sizes under this read as empty (the level was taken). */
+export const DOM_EMPTY = 0.0005;
+
+function paintDomLadder(ctx: Ctx, world: World, c: Cam, P: Paint) {
   const a = c.domC;
-  const { last, frac } = liveAt(P.liveT);
-  const col = Math.min(world.cols.length - 1, Math.floor((last + frac) * CPC));
-  const B = groupBook(world, col, P.still ? 0 : P.t);
+  const lb = liveBook(world, P.liveT, P.still);
   const x = c.domX,
     w = c.domW,
     y = c.ty + 1,
@@ -1788,54 +2461,82 @@ function paintDomLadder(ctx: Ctx, world: World, c: Cam, P: Paint, lastK: Candle)
   ctx.fillStyle = LINE;
   ctx.fillRect(x, y + head - 1, w, 1);
   const n = Math.max(3, Math.floor((h - head - foot - rh) / rh / 2));
-  const P0 = lastK.c;
   const mid = y + head + n * rh;
-  const lastRow = Math.floor(P0 / FP_STEP) * FP_STEP;
-  let maxS = 30;
-  const rowsA: [number, number][] = [],
-    rowsB: [number, number][] = [];
-  for (let k = 0; k < n; k++) {
-    const pa = lastRow + (k + 1) * FP_STEP,
-      pb = lastRow - k * FP_STEP;
-    const sa = B.size(B.asks, pa),
-      sb = B.size(B.bids, pb);
-    rowsA.push([pa, sa]);
-    rowsB.push([pb, sb]);
-    maxS = Math.max(maxS, sa, sb);
-  }
-  const barX = x + w * 0.62,
+  const asks = ladderSide(lb, n, true, !!P.still),
+    bids = ladderSide(lb, n, false, !!P.still);
+  const all = [...asks, ...bids].map((r) => r.s).sort((m, q) => m - q);
+  const med = all[Math.floor(all.length / 2)] ?? 1;
+  let maxS = 10;
+  for (const r of all) maxS = Math.max(maxS, r);
+  const bestA = asks.findIndex((r) => r.s > DOM_EMPTY),
+    bestB = bids.findIndex((r) => r.s > DOM_EMPTY);
+  const tradeX = x + 62,
+    sizeX = x + w * 0.62 - 8,
+    barX = x + w * 0.62,
     barMax = w * 0.38 - 6;
-  const row = (p: number, s: number, yy: number, ask: boolean) => {
-    const wall = s > 60;
-    const bw = Math.max(1, (s / maxS) * barMax);
-    ctx.fillStyle = rgba(ask ? DN : UP, wall ? 0.45 : 0.2);
-    ctx.fillRect(barX, yy + 2, bw, rh - 4);
-    txt(ctx, fmtI(p), x + 10, yy + rh / 2 + 0.5, ask ? "#FF8A9A" : "#5EF0B0", 10, 400);
-    txt(
-      ctx,
-      fmtN(s, s >= 10 ? 2 : 3),
-      barX - 8,
-      yy + rh / 2 + 0.5,
-      wall ? "#FFFFFF" : "#AEB7C4",
-      10,
-      wall ? 600 : 400,
-      "right",
-    );
+  const row = (r: LadderRow, yy: number, ask: boolean, best: boolean) => {
+    const col = ask ? DN : UP;
+    const empty = r.s <= DOM_EMPTY;
+    const wall = r.s >= Math.max(25, med * 3);
+    if (r.flash > 0) {
+      ctx.fillStyle = rgba(col, 0.28 * r.flash);
+      ctx.fillRect(x + 1, yy + 1, w - 2, rh - 2);
+    }
+    if (!empty) {
+      const bw = Math.max(1, (r.s / maxS) * barMax);
+      ctx.fillStyle = rgba(col, wall ? 0.5 : 0.22);
+      ctx.fillRect(barX, yy + 2, bw, rh - 4);
+    }
+    if (best) {
+      ctx.strokeStyle = rgba(col, 0.75);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 1.5, yy + 0.5, w - 3, rh - 1);
+    }
+    txt(ctx, fmtI(r.p), x + 10, yy + rh / 2 + 0.5, ask ? "#FF8A9A" : "#5EF0B0", 10, 400);
+    if (r.hit > 0)
+      txt(
+        ctx,
+        fmtN(r.hit, r.hit >= 10 ? 1 : 2),
+        tradeX,
+        yy + rh / 2 + 0.5,
+        rgba(ask ? UP : DN, 0.5 + 0.5 * Math.max(r.flash, 0.3)),
+        9.5,
+        500,
+      );
+    if (!empty)
+      txt(
+        ctx,
+        fmtN(r.s, r.s >= 10 ? 2 : 3),
+        sizeX,
+        yy + rh / 2 + 0.5,
+        r.flash > 0.5 ? "#FFFFFF" : wall ? "#FFFFFF" : "#AEB7C4",
+        10,
+        wall || r.flash > 0.5 ? 600 : 400,
+        "right",
+      );
   };
-  for (let k = 0; k < n; k++) row(rowsA[k]![0], rowsA[k]![1], mid - (k + 1) * rh, true);
-  for (let k = 0; k < n; k++) row(rowsB[k]![0], rowsB[k]![1], mid + rh + k * rh, false);
+  for (let k = 0; k < n; k++) row(asks[k]!, mid - (k + 1) * rh, true, k === bestA);
+  for (let k = 0; k < n; k++) row(bids[k]!, mid + rh + k * rh, false, k === bestB);
   ctx.fillStyle = "#121822";
   ctx.fillRect(x + 1, mid, w - 1, rh);
-  const up = lastK.c >= lastK.o;
-  txt(ctx, fmtP(P0), x + 10, mid + rh / 2 + 0.5, up ? "#0ECB81" : "#F6465D", 10.5, 600);
+  const upc = lb.dir >= 0 ? "#0ECB81" : "#F6465D";
+  txt(
+    ctx,
+    (lb.dir >= 0 ? "\u25B2 " : "\u25BC ") + fmtP(lb.last),
+    x + 10,
+    mid + rh / 2 + 0.5,
+    upc,
+    10.5,
+    600,
+  );
   txt(ctx, "spr 0.1", x + w - 10, mid + rh / 2 + 0.5, "#8A94A3", 9.5, 400, "right");
   const fy = y + h - foot;
   ctx.fillStyle = LINE;
   ctx.fillRect(x, fy, w, 1);
   let sa = 0,
     sb = 0;
-  for (const r of rowsA) sa += r[1];
-  for (const r of rowsB) sb += r[1];
+  for (const r of asks) sa += r.s;
+  for (const r of bids) sb += r.s;
   txt(ctx, "Bids " + fmtN(sb, 1), x + 10, fy + 12, "#5EF0B0", 9.5);
   txt(ctx, "Asks " + fmtN(sa, 1), x + w - 10, fy + 12, "#FF8A9A", 9.5, 400, "right");
   const tot = sa + sb || 1,
@@ -1852,13 +2553,11 @@ function paintDomLadder(ctx: Ctx, world: World, c: Cam, P: Paint, lastK: Candle)
   ctx.restore();
 }
 
-function paintDomStrip(ctx: Ctx, world: World, c: Cam, P: Paint, lastK: Candle) {
+function paintDomStrip(ctx: Ctx, world: World, c: Cam, P: Paint) {
   const a = c.domC;
   const h = c.domH;
   if (h < 20) return;
-  const { last, frac } = liveAt(P.liveT);
-  const col = Math.min(world.cols.length - 1, Math.floor((last + frac) * CPC));
-  const B = groupBook(world, col, P.still ? 0 : P.t);
+  const lb = liveBook(world, P.liveT, P.still);
   const x = c.tx,
     w = c.tw,
     y = c.ty + c.th - h;
@@ -1876,55 +2575,64 @@ function paintDomStrip(ctx: Ctx, world: World, c: Cam, P: Paint, lastK: Candle) 
   txt(ctx, "DOM \u00b7 Bid", x + 10, y + 12, "#C9D1DC", 10, 600);
   txt(ctx, "Ask", x + half + 8, y + 12, "#C9D1DC", 10, 600);
   txt(ctx, "Group 5", x + w - 10, y + 12, DIM, 9.5, 400, "right");
-  const P0 = lastK.c,
-    lastRow = Math.floor(P0 / FP_STEP) * FP_STEP;
-  let maxS = 30;
-  const rs: [number, number, number, number][] = [];
+  const asks = ladderSide(lb, n, true, !!P.still),
+    bids = ladderSide(lb, n, false, !!P.still);
+  let maxS = 10;
+  for (const r of [...asks, ...bids]) maxS = Math.max(maxS, r.s);
+  const bestA = asks.findIndex((r) => r.s > DOM_EMPTY),
+    bestB = bids.findIndex((r) => r.s > DOM_EMPTY);
   for (let k = 0; k < n; k++) {
-    const pb = lastRow - k * FP_STEP,
-      pa = lastRow + (k + 1) * FP_STEP;
-    const sb = B.size(B.bids, pb),
-      sa = B.size(B.asks, pa);
-    rs.push([pb, sb, pa, sa]);
-    maxS = Math.max(maxS, sa, sb);
-  }
-  for (let k = 0; k < n; k++) {
-    const [pb, sb, pa, sa] = rs[k]!;
+    const rb = bids[k]!,
+      ra = asks[k]!;
     const yy = y + head + k * rh;
-    const bb = Math.max(1, (half - 4) * Math.min(1, sb / maxS)),
-      ab = Math.max(1, (half - 4) * Math.min(1, sa / maxS));
-    ctx.fillStyle = rgba(UP, sb > 60 ? 0.4 : 0.17);
-    ctx.fillRect(x + half - bb, yy + 1, bb, rh - 2);
-    ctx.fillStyle = rgba(DN, sa > 60 ? 0.4 : 0.17);
-    ctx.fillRect(x + half + 1, yy + 1, ab, rh - 2);
-    txt(ctx, fmtI(pb), x + 10, yy + rh / 2 + 0.5, "#5EF0B0", 10);
-    txt(
-      ctx,
-      fmtN(sb, sb >= 10 ? 2 : 3),
-      x + half - 8,
-      yy + rh / 2 + 0.5,
-      sb > 60 ? "#FFFFFF" : "#AEB7C4",
-      10,
-      sb > 60 ? 600 : 400,
-      "right",
-    );
-    txt(ctx, fmtI(pa), x + half + 8, yy + rh / 2 + 0.5, "#FF8A9A", 10);
-    txt(
-      ctx,
-      fmtN(sa, sa >= 10 ? 2 : 3),
-      x + w - 10,
-      yy + rh / 2 + 0.5,
-      sa > 60 ? "#FFFFFF" : "#AEB7C4",
-      10,
-      sa > 60 ? 600 : 400,
-      "right",
-    );
+    for (const [r, ask] of [
+      [rb, false],
+      [ra, true],
+    ] as const) {
+      const col = ask ? DN : UP;
+      const x0 = ask ? x + half + 1 : x;
+      if (r.flash > 0) {
+        ctx.fillStyle = rgba(col, 0.28 * r.flash);
+        ctx.fillRect(x0 + 1, yy + 1, half - 2, rh - 2);
+      }
+      const empty = r.s <= DOM_EMPTY;
+      if (!empty) {
+        const bw = Math.max(1, (half - 4) * Math.min(1, r.s / maxS));
+        ctx.fillStyle = rgba(col, r.s > 60 ? 0.4 : 0.17);
+        ctx.fillRect(ask ? x + half + 1 : x + half - bw, yy + 1, bw, rh - 2);
+      }
+      if (k === (ask ? bestA : bestB)) {
+        ctx.strokeStyle = rgba(col, 0.75);
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x0 + 1.5, yy + 0.5, half - 3, rh - 1);
+      }
+      txt(ctx, fmtI(r.p), x0 + (ask ? 8 : 10), yy + rh / 2 + 0.5, ask ? "#FF8A9A" : "#5EF0B0", 10);
+      if (!empty)
+        txt(
+          ctx,
+          fmtN(r.s, r.s >= 10 ? 2 : 3),
+          ask ? x + w - 10 : x + half - 8,
+          yy + rh / 2 + 0.5,
+          r.flash > 0.5 || r.s > 60 ? "#FFFFFF" : "#AEB7C4",
+          10,
+          r.flash > 0.5 || r.s > 60 ? 600 : 400,
+          "right",
+        );
+    }
   }
   const fy = y + h - foot;
   ctx.fillStyle = LINE;
   ctx.fillRect(x, fy, w, 1);
-  const up = lastK.c >= lastK.o;
-  txt(ctx, "Last " + fmtP(P0), x + 10, fy + 11, up ? "#0ECB81" : "#F6465D", 10, 500);
+  const upc = lb.dir >= 0 ? "#0ECB81" : "#F6465D";
+  txt(
+    ctx,
+    "Last " + (lb.dir >= 0 ? "\u25B2 " : "\u25BC ") + fmtP(lb.last),
+    x + 10,
+    fy + 11,
+    upc,
+    10,
+    500,
+  );
   txt(ctx, "Spread 0.1", x + w - 10, fy + 11, "#8A94A3", 10, 400, "right");
   ctx.restore();
 }
@@ -2163,7 +2871,7 @@ export function storyFacts(world: World) {
   const fk = world.candles[F]!;
   const top = [...fk.rows].reverse()[0]!;
   const wall = world.orders.find((o) => o.p === WALL_ASK && o.size > 100);
-  const book = groupBook(world, (F + 1) * CPC - 1, 0);
+  const book = groupBook(world, (F + 1) * CPC - 1);
   const bidWall = world.orders.find((o) => o.p === WALL_BID && o.size > 100);
   const heldMin = wall ? Math.round(((F + 1) * CPC - wall.c0) / CPC) : 0;
   return {
@@ -2174,7 +2882,7 @@ export function storyFacts(world: World) {
     topBid: top.bid,
     topAsk: top.ask,
     poc: fk.poc,
-    wallSize: book.size(book.asks, WALL_ASK),
+    wallSize: book.size(WALL_ASK),
     wallHeldMin: heldMin,
     bidPulledAt: bidWall ? candleTime(Math.floor(bidWall.c1 / CPC)) : "",
   };
@@ -2200,14 +2908,13 @@ export function readouts(world: World, liveT: number) {
     }
   const { frac } = liveAt(liveT);
   const wh = world.whales.filter((x) => x.i < last || (x.i === last && x.f <= frac)).pop();
-  let liqI = last;
-  while (
-    liqI > 0 &&
-    (world.candles[liqI]?.liqL ?? 0) < 120000 &&
-    (world.candles[liqI]?.liqS ?? 0) < 120000
-  )
-    liqI--;
-  const lq = world.candles[liqI]!;
+  // the newest liquidation bubble that has printed
+  let lqb: LiqBubble | null = null;
+  for (let i = last; i >= Math.max(0, last - 60) && !lqb; i--) {
+    const kk = i === last ? k : world.candles[i]!;
+    const bs = liqBubbles(kk).filter((b) => b.notional >= LIQ_MIN);
+    lqb = bs[bs.length - 1] ?? null;
+  }
   let rI = last;
   while (rI > 0 && !world.candles[rI]?.radar) rI--;
   const rk = world.candles[rI]!;
@@ -2217,8 +2924,8 @@ export function readouts(world: World, liveT: number) {
     poc: poc + FP_STEP / 2,
     whale: wh ? fmtUsd(wh.usd) + (wh.buy ? " buy" : " sell") : "",
     whaleBuy: wh ? wh.buy : true,
-    liq: lq.liqL >= lq.liqS ? "Longs " + fmtUsd(lq.liqL) : "Shorts " + fmtUsd(lq.liqS),
-    liqLong: lq.liqL >= lq.liqS,
+    liq: lqb ? (lqb.liq === "long" ? "Longs " : "Shorts ") + fmtUsd(lqb.notional) : "",
+    liqLong: lqb ? lqb.liq === "long" : true,
     radar: (rk.radar ?? "") + " " + candleTime(rI),
     radarUp: rk.radarSide > 0,
     price: k.c,
