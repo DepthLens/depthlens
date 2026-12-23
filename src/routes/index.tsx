@@ -7,10 +7,10 @@ import { ProfileModal } from "@/components/ProfileModal";
 import { UserAvatar } from "@/components/UserAvatar";
 import { applyTheme, readSavedTheme } from "@/lib/themes";
 import { STORAGE_KEY } from "@/lib/terminal-state";
-import { PriceTicker } from "@/components/site/PriceTicker";
-import { ToolGrid, type ToolInfo } from "@/components/site/ToolGrid";
+import { MiniClip } from "@/components/site/MiniClip";
+import type { ClipKind } from "@/lib/landing-clips";
 import logo from "@/assets/depthlens-logo.png.asset.json";
-import { Hero3DVisual } from "@/components/site/Hero3DVisual";
+import { HeroChartFrame } from "@/components/site/HeroChart";
 import { SiteFooter } from "@/components/site/SiteFooter";
 import { PricingSection } from "@/components/site/PricingSection";
 import { useReveal, useScrolledHeader } from "@/components/site/useReveal";
@@ -18,9 +18,9 @@ import { useReveal, useScrolledHeader } from "@/components/site/useReveal";
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "DepthLens — See the order flow behind every candle" },
+      { title: "DepthLens — See why price stopped" },
       { name: "description", content: "DepthLens is a crypto order flow terminal for Binance USDT futures: live charts, multi-pair tabs, and custom timeframes." },
-      { property: "og:title", content: "DepthLens — See the order flow behind every candle" },
+      { property: "og:title", content: "DepthLens — See why price stopped" },
       { property: "og:description", content: "Live Binance futures charts and order flow tools." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -29,30 +29,28 @@ export const Route = createFileRoute("/")({
   component: Landing,
 });
 
-const TOOL_SECTIONS: ToolInfo[] = [
-  { kind: "heatmap", tool: "Heatmap", name: "Heatmap", title: "See where liquidity is resting", text: "Order book depth painted over time, so walls and pulled orders stand out.", bullets: ["Live order book from Binance or Bybit", "Days of recorded BTCUSDT depth (Binance), kept on a rolling basis", "60-minute saved buffer for every other pair", "Price line and trade bubbles over the depth"] },
-  { kind: "dom", tool: "DOM", name: "DOM", title: "Read the ladder", text: "A live depth-of-market ladder with sizes at every price.", bullets: ["Bid and ask depth bars", "Large walls highlighted", "Auto price grouping", "Spread and last trade in the middle"] },
-  { kind: "footprint", tool: "Footprint", name: "Footprint", title: "Look inside every candle", text: "Buy and sell volume at each price level, built from real trades.", bullets: ["Bid × Ask, Delta or Volume modes", "Imbalances shown in bold", "Point of control outlined", "24 hours saved in your browser, with backfill"] },
-  { kind: "cvd", tool: "CVD", name: "CVD", title: "Who is really pushing price", text: "Cumulative volume delta under your chart, synced with every candle.", bullets: ["Exact taker buy/sell delta", "Line, candles or delta histogram", "Daily, weekly or visible-range reset", "Shared crosshair and time axis"] },
-  { kind: "profile", tool: "Volume Profile", name: "Volume Profile", title: "Where volume actually traded", text: "A price histogram for the visible range with key levels marked.", bullets: ["Point of control line", "Value area high and low", "Tick-aligned rows", "Updates with live trades"] },
-  { kind: "whales", tool: "Whale Trades", name: "Whale Trades", title: "Spot the big players", text: "Large trades circled on the chart, sized by their USDT value.", bullets: ["Auto or custom USDT threshold", "Bursts merged into one circle", "Live whale feed", "24 hours of saved history"] },
-  { kind: "liquidations", tool: "Liquidations", name: "Liquidations", title: "Watch forced exits", text: "Long and short liquidations per candle, with bubbles on price.", bullets: ["Binance and Bybit liquidation feeds", "Long vs short histogram", "Merged bubbles at the price", "24 hours kept in your browser"] },
-  { kind: "radar", tool: "Flow Radar", name: "Flow Radar", title: "Setups found for you", text: "Flow Radar scans taker flow and marks setups right on the candles.", bullets: ["Setup A / B markers", "Short-timeframe patterns", "Higher-timeframe marks", "Outcome scoreboard"] },
+type Feature = { kind: ClipKind; tool: string; name: string; title: string; text: string; bullets: string[] };
+
+/** The three tools shown large. Heatmap keeps the recorded BTCUSDT history line. */
+const FEATURES: Feature[] = [
+  { kind: "heatmap", tool: "Heatmap", name: "Heatmap", title: "Where the orders are waiting", text: "Order book depth painted over time. Walls that hold, walls that get pulled, and where price is likely to slow down.", bullets: ["Live order book from Binance or Bybit", "Days of recorded BTCUSDT depth (Binance), kept on a rolling basis", "60-minute saved buffer for every other pair"] },
+  { kind: "footprint", tool: "Footprint", name: "Footprint", title: "What traded inside the candle", text: "Buy and sell volume at every price inside each candle, built from real trades.", bullets: ["Bid × Ask, Delta or Volume modes", "Imbalances in bold, point of control outlined", "24 hours saved in your browser, with backfill"] },
+  { kind: "dom", tool: "DOM", name: "DOM", title: "The book, price by price", text: "A live depth-of-market ladder with the size at every price and the big walls marked.", bullets: ["Bid and ask depth bars", "Auto price grouping", "Spread and last trade in the middle"] },
 ];
 
-const TOOL_TAGS: Record<string, string> = { heatmap: "Resting liquidity", footprint: "Bid × ask per level", dom: "Depth ladder", cvd: "Cumulative delta", profile: "POC · VAH · VAL", whales: "Large prints", liquidations: "Forced exits", pressure: "Control & attack", radar: "Setup scanner" };
-
-const SPECS: [string, string][] = [
-  ["8", "Order flow tools on one chart"],
-  ["2", "Exchanges: Binance USDT-M and Bybit"],
-  ["All", "Trading USDT perpetuals, crypto and TradFi"],
-  ["1m–1d", "Timeframes, plus custom"],
+/** The rest of the toolkit, as a plain list. */
+const MORE: [string, string, string][] = [
+  ["CVD", "CVD", "Cumulative volume delta under the chart, synced with every candle."],
+  ["Volume Profile", "Volume Profile", "Where volume traded in the visible range, with POC and value area."],
+  ["Whale Trades", "Whale Trades", "Large trades circled on the chart, sized by their USDT value."],
+  ["Liquidations", "Liquidations", "Long and short liquidations per candle, with bubbles on price."],
+  ["Flow Radar", "Flow Radar", "Scans taker flow and marks setups on the candles."],
 ];
 
 const STEPS: [string, string][] = [
-  ["Create your account", "Register with your email. The terminal opens for signed-in members."],
-  ["Pick a plan", "7, 15 or 30 days. Choosing a plan opens WhatsApp with our desk to complete payment."],
-  ["Open the terminal", "It runs in your browser, nothing to install. Add pairs as tabs and switch tools on from the Order flow menu."],
+  ["Create your account", "Register with your email."],
+  ["Pick a plan", "7, 15 or 30 days. Payment is completed on WhatsApp."],
+  ["Open the terminal", "It runs in your browser. Add pairs as tabs and switch tools on."],
 ];
 
 /** Delay step for the hero entrance and scroll reveals (CSS reads --i). */
@@ -85,103 +83,121 @@ function Landing() {
   useReveal(rootRef);
   useScrolledHeader(headerRef);
   return (
-    <div ref={rootRef} className="dl-site lp-site lp3 lp4 flex min-h-dvh flex-col">
+    <div ref={rootRef} className="dl-site lp-site lp3 lp5 flex min-h-dvh flex-col">
       <a href="#main" className="lp3-skip">Skip to content</a>
-      <header ref={headerRef} className="lp3-header lp4-header sticky top-0 z-20">
-        <div className="lp4-wrap flex h-16 items-center gap-6">
+      <header ref={headerRef} className="lp3-header lp5-header sticky top-0 z-20">
+        <div className="lp5-wrap flex h-14 items-center gap-6">
           <Link to="/" className="flex items-center gap-2.5" aria-label="DepthLens home">
-            <span className="s-logo rounded-md"><img src={logo.url} alt="" className="size-8 rounded-md" /></span>
-            <span className="text-base font-semibold tracking-tight">Depth<span className="s-gold">Lens</span></span>
+            <span className="s-logo rounded-md"><img src={logo.url} alt="" className="size-7 rounded-md" /></span>
+            <span className="text-[15px] font-semibold tracking-tight">Depth<span className="s-gold">Lens</span></span>
           </Link>
-          <nav aria-label="Sections" className="lp3-nav lp4-nav ml-auto hidden items-center gap-7 md:flex">
+          <nav aria-label="Sections" className="lp5-nav hidden items-center gap-6 md:flex">
             <a href="#tools">Tools</a><a href="#start">How it works</a><a href="#pricing">Pricing</a><a href="mailto:depthlens.coy@gmail.com">Support</a>
           </nav>
-          <span className="lp4-nav-sep hidden md:block" aria-hidden />
-          <div className="ml-auto flex items-center gap-2 md:ml-0">
+          <div className="ml-auto flex items-center gap-2">
             {account ? <>
               <button type="button" onClick={() => setShowProfile(true)} aria-label="Open profile" className="lp3-user flex min-w-0 items-center gap-2">
                 <UserAvatar path={account.avatar_url} name={userName} className="size-7 bg-[var(--s-surface)] text-xs text-[var(--s-gold)]" />
                 <span className="lp-user-name max-w-40 truncate text-sm">{userName}</span>
               </button>
-              <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary hidden h-9 px-4 sm:inline-flex">Open terminal</button>
+              <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary lp5-btn hidden h-9 px-4 sm:inline-flex">Open terminal</button>
             </> : authReady && <>
-              <Link to="/login" className="lp3-navlink px-2 text-sm">Log in</Link>
-              <Link to="/register" className="s-btn s-btn-primary h-9 px-4">Register</Link>
+              <Link to="/login" className="lp5-navlink px-2 text-sm">Log in</Link>
+              <Link to="/register" className="s-btn s-btn-primary lp5-btn h-9 px-4">Register</Link>
             </>}
           </div>
         </div>
       </header>
       <main id="main" className="relative z-10 flex flex-1 flex-col">
-        <section className="lp-hero lp4-hero">
-          <div className="lp4-hero-grid" aria-hidden />
-          <div className="lp4-hero-in">
-            <div className="lp4-hero-copy">
-              <p className="lp3-enter lp4-pill" style={stagger(0)}><span className="lp3-live" aria-hidden />Live order flow for Binance and Bybit futures</p>
-              <h1 className="lp3-enter lp4-h1" style={stagger(1)}>See the order flow <span>behind every candle.</span></h1>
-              <p className="lp3-enter lp4-lede lp-hero-sub" style={stagger(2)}>Heatmap, footprint, DOM, CVD and volume profile on live futures data, with multi-pair tabs and any timeframe you need.</p>
-              <div className="lp3-enter lp4-actions" style={stagger(3)}>
-                <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary lp3-btn-arrow h-12 px-6 text-[15px]">Open Terminal <ArrowRight className="size-4" aria-hidden /></button>
-                <a href="#tools" className="s-btn s-btn-secondary h-12 px-6 text-[15px]">Explore the tools</a>
+        <section className="lp-hero lp5-hero" aria-labelledby="hero-title">
+          <div className="lp5-wrap">
+            <div className="lp5-hero-top">
+              <h1 id="hero-title" className="lp5-h1">
+                <span className="lp5-line"><span className="lp3-enter" style={stagger(0)}>See why</span></span>{" "}
+                <span className="lp5-line"><span className="lp3-enter" style={stagger(1)}>price stopped.</span></span>
+              </h1>
+              <div className="lp5-hero-side">
+                <p className="lp3-enter lp5-lede lp-hero-sub" style={stagger(2)}>Candles show where price went. DepthLens shows the orders behind it: heatmap, footprint, DOM and CVD on live Binance and Bybit futures, in your browser.</p>
+                <div className="lp3-enter lp5-actions" style={stagger(3)}>
+                  <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary lp5-btn h-11 px-5">Open Terminal <ArrowRight className="size-4" aria-hidden /></button>
+                  <a href="#pricing" className="s-btn lp5-btn-ghost h-11 px-5">See plans</a>
+                </div>
               </div>
-              <div className="lp3-enter" style={stagger(4)}><PriceTicker variant="board" /></div>
             </div>
-            <div className="lp3-enter lp3-enter-shot lp4-hero-view" style={stagger(3)}>
-              <Hero3DVisual className="h-[360px] w-full sm:h-[460px] lg:h-full" />
+            <div className="lp3-enter lp3-enter-shot" style={stagger(3)}>
+              <HeroChartFrame />
             </div>
-          </div>
-          <div className="lp4-wrap">
-            <dl className="lp4-specs">
-              {SPECS.map(([v, k], i) => <div key={k} className="lp3-enter" style={stagger(5 + i * 0.5)}><dt>{k}</dt><dd>{v}</dd></div>)}
-            </dl>
           </div>
         </section>
-        <section id="tools" aria-labelledby="tools-title" className="lp4-section scroll-mt-20">
-          <div className="lp4-wrap">
-            <div className="lp4-head">
-              <div data-reveal>
-                <p className="lp4-kicker">The toolkit</p>
-                <h2 id="tools-title" className="lp4-h2">{TOOL_SECTIONS.length} order flow tools. One chart.</h2>
-              </div>
-              <p data-reveal style={stagger(1)} className="lp4-text">Switch any tool on from the Order flow menu and combine them on the same chart. The previews below run on demo data.</p>
+
+        <section id="tools" aria-labelledby="tools-title" className="lp5-section scroll-mt-16">
+          <div className="lp5-wrap">
+            <div className="lp5-head" data-reveal>
+              <h2 id="tools-title" className="lp5-h2">Switch on what you need.</h2>
+              <p className="lp5-text">Every tool runs on the same chart. Turn them on from the Order flow menu and combine them.</p>
             </div>
-            <ToolGrid tools={TOOL_SECTIONS} tags={TOOL_TAGS} onOpen={open} />
+            <div className="lp5-features">
+              {FEATURES.map((f, i) => (
+                <article key={f.kind} className={`lp5-feature ${i % 2 ? "is-flip" : ""}`} aria-labelledby={`f-${f.kind}`}>
+                  <div className="lp5-feature-copy" data-reveal>
+                    <p className="lp5-kicker">{f.name}</p>
+                    <h3 id={`f-${f.kind}`} className="lp5-h3">{f.title}</h3>
+                    <p className="lp5-text">{f.text}</p>
+                    <ul className="lp5-ticks">{f.bullets.map(b => <li key={b}>{b}</li>)}</ul>
+                    <button type="button" onClick={() => open(f.tool)} className="lp5-textlink">Open {f.name} <ArrowRight className="size-3.5" aria-hidden /></button>
+                  </div>
+                  <div className="lp5-feature-view" data-reveal data-side={i % 2 ? "left" : "right"}>
+                    <MiniClip kind={f.kind} label={f.name} />
+                  </div>
+                </article>
+              ))}
+            </div>
+            <div className="lp5-more">
+              <h3 className="lp5-more-title" data-reveal>Also in the terminal</h3>
+              <ul>
+                {MORE.map(([name, tool, text], i) => (
+                  <li key={tool} data-reveal style={stagger(i)} className="lp5-more-row">
+                    <span className="lp5-more-name">{name}</span>
+                    <span className="lp5-more-text">{text}</span>
+                    <button type="button" onClick={() => open(tool)} className="lp5-more-open" aria-label={`Open ${name}`}>Open <ArrowRight className="size-3.5" aria-hidden /></button>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
         </section>
-        <section id="start" aria-labelledby="start-title" className="lp4-section lp4-section-alt scroll-mt-20">
-          <div className="lp4-wrap">
-            <div className="lp4-head">
-              <div data-reveal>
-                <p className="lp4-kicker">How it works</p>
-                <h2 id="start-title" className="lp4-h2">From sign-up to live chart in three steps.</h2>
-              </div>
+
+        <section id="start" aria-labelledby="start-title" className="lp5-section scroll-mt-16">
+          <div className="lp5-wrap">
+            <div className="lp5-head" data-reveal>
+              <h2 id="start-title" className="lp5-h2">Three steps to a live chart.</h2>
             </div>
-            <ol className="lp4-steps">
+            <ol className="lp5-steps" data-reveal>
               {STEPS.map(([title, text], i) => (
-                <li key={title} data-reveal style={stagger(i)} className="lp4-step">
-                  <span className="lp4-step-n">{String(i + 1).padStart(2, "0")}</span>
-                  <h3 className="lp4-step-title">{title}</h3>
-                  <p className="lp4-step-text">{text}</p>
-                  {i === 0 && !account && <Link to="/register" className="lp3-textlink lp3-btn-arrow mt-5">Register <ArrowRight className="size-3.5" aria-hidden /></Link>}
-                  {i === 1 && <a href="#pricing" className="lp3-textlink lp3-btn-arrow mt-5">See plans <ArrowRight className="size-3.5" aria-hidden /></a>}
-                  {i === 2 && <button type="button" onClick={() => open(null)} className="lp3-textlink lp3-btn-arrow mt-5">Open Terminal <ArrowRight className="size-3.5" aria-hidden /></button>}
+                <li key={title} className="lp5-step" style={stagger(i)}>
+                  <span className="lp5-step-dot" aria-hidden>{i + 1}</span>
+                  <h3 className="lp5-step-title">{title}</h3>
+                  <p className="lp5-step-text">{text}</p>
+                  {i === 0 && !account && <Link to="/register" className="lp5-textlink">Register <ArrowRight className="size-3.5" aria-hidden /></Link>}
+                  {i === 1 && <a href="#pricing" className="lp5-textlink">See plans <ArrowRight className="size-3.5" aria-hidden /></a>}
+                  {i === 2 && <button type="button" onClick={() => open(null)} className="lp5-textlink">Open Terminal <ArrowRight className="size-3.5" aria-hidden /></button>}
                 </li>
               ))}
             </ol>
           </div>
         </section>
+
         <PricingSection />
-        <section aria-labelledby="cta-title" className="lp4-cta-wrap">
-          <div className="lp4-wrap">
-            <div data-reveal className="lp4-cta">
-              <div className="lp4-hero-grid" aria-hidden />
-              <div className="relative">
-                <h2 id="cta-title" className="lp4-h2">Read the book, not just the candles.</h2>
-                <p className="lp4-text mt-3">{account ? "Live Binance USDT-M data in your browser." : "Live Binance USDT-M data in your browser. Create an account to get started."}</p>
-              </div>
-              <div className="relative flex flex-wrap gap-3">
-                <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary lp3-btn-arrow h-12 px-6">Open Terminal <ArrowRight className="size-4" aria-hidden /></button>
-                <a href="#pricing" className="s-btn s-btn-secondary h-12 px-6">See plans</a>
-              </div>
+
+        <section aria-labelledby="cta-title" className="lp5-section lp5-close">
+          <div className="lp5-wrap" data-reveal>
+            <svg className="lp5-close-line" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden>
+              <polyline pathLength="1" points="0,96 60,90 120,94 180,80 240,84 300,70 360,74 420,58 480,64 540,50 600,56 660,44 720,48 780,36 840,40 900,30 960,34 1020,26 1080,30 1140,22 1200,24" />
+            </svg>
+            <h2 id="cta-title" className="lp5-h2">Read the book, not just the candles.</h2>
+            <p className="lp5-text">{account ? "Your terminal is ready." : "Create an account and open the terminal in your browser."}</p>
+            <div className="lp5-actions">
+              <button type="button" onClick={() => open(null)} className="s-btn s-btn-primary lp5-btn h-11 px-5">Open Terminal <ArrowRight className="size-4" aria-hidden /></button>
             </div>
           </div>
         </section>

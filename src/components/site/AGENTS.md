@@ -11,3 +11,8 @@
 - Site v3 (Dec 17 2026, user asked for a professional, less "AI-made" look): `.lp3` (landing) and `.au-site` (login/register/account pages) in styles.css override the older lp-/lg- effects: flat panels, 6px radii, no glows, blur orbs, grain, shine or 3D tilt, one accent (--s-gold = theme accent), mono uppercase labels. Hero = left copy + spec list, then Hero3DVisual full width without tilt; static price strip; ToolExplorer (grouped list + one large MiniClip, only the selected tool renders) replaces the alternating ToolSection rows; pricing lists shared features once beside the three plans; closing band; four-column footer. Login/register/reset/private beta share AuthFrame (top bar, form panel, previews column on login/register).
 
 - Site v4 (Dec 21 2026, user asked for a complete landing redesign): `.lp4` classes in styles.css. Split hero with Hero3DVisual running to the right edge and PriceTicker variant="board"; spec numbers; ToolGrid (one card per tool with MiniClip, Heatmap large, last card wide) replaced ToolExplorer; three steps; PricingSection is a price table (one row per plan) beside the shared features. Login/register keep `.au-site`.
+
+## Site v5 landing (Dec 23)
+- Chart-first: the hero is one demo chart (`HeroChart.tsx` component, scene + painter in `src/lib/hero-scene.ts`, tested in `src/test/hero-chart.test.ts`). It plays once when first on screen and stops its rAF loop at the end; reduced motion draws the last frame.
+- Styles live in the "Site v5" block at the end of `src/styles.css` (`.lp5-*`). The v4 block, `ToolGrid.tsx` and `Hero3DVisual.tsx` were removed.
+- No invented stats or testimonials; every number in the hero is labelled demo data.
