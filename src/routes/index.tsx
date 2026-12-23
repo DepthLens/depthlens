@@ -7,13 +7,13 @@ import { UserAvatar } from "@/components/UserAvatar";
 import { applyTheme, readSavedTheme } from "@/lib/themes";
 import { STORAGE_KEY } from "@/lib/terminal-state";
 import logo from "@/assets/depthlens-logo.png.asset.json";
-import { mountLanding } from "@/components/site/landing12/mount";
-import { LandingHero } from "@/components/site/landing12/LandingHero";
-import { LandingViews } from "@/components/site/landing12/LandingViews";
-import { LandingMore } from "@/components/site/landing12/LandingMore";
-import { LandingPlans } from "@/components/site/landing12/LandingPlans";
-import { LandingClose } from "@/components/site/landing12/LandingClose";
-import { LandingFooter } from "@/components/site/landing12/LandingFooter";
+import { mountLanding } from "@/components/site/landing13/mount";
+import { LandingHero } from "@/components/site/landing13/LandingHero";
+import { LandingIntro } from "@/components/site/landing13/LandingIntro";
+import { LandingTools } from "@/components/site/landing13/LandingTools";
+import { LandingPlans } from "@/components/site/landing13/LandingPlans";
+import { LandingClose } from "@/components/site/landing13/LandingClose";
+import { LandingFooter } from "@/components/site/landing13/LandingFooter";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -106,42 +106,42 @@ function Landing() {
   }, []);
   return (
     <>
-      <div ref={rootRef} className="lp12">
-        <a href="#main" className="lp12-skip">
+      <div ref={rootRef} className="lp13">
+        <a href="#main" className="lp13-skip">
           Skip to content
         </a>
-        <header className="lp12-nav">
-          <div className="lp12-nav-in">
-            <Link to="/" className="lp12-brand" aria-label="DepthLens home">
+        <header className="lp13-nav">
+          <div className="lp13-nav-in">
+            <Link to="/" className="lp13-brand" aria-label="DepthLens home">
               <img src={logo.url} alt="" width={28} height={28} />
               <span>
                 Depth<b>Lens</b>
               </span>
             </Link>
-            <nav className="lp12-nav-links" aria-label="Sections">
+            <nav className="lp13-nav-links" aria-label="Sections">
               <a href="#tools">Tools</a>
               <a href="#plans">Plans</a>
             </nav>
-            <div className="lp12-nav-act">
+            <div className="lp13-nav-act">
               {account ? (
                 <>
                   <button
                     type="button"
                     onClick={() => setShowProfile(true)}
                     aria-label="Open profile"
-                    className="lp12-user"
+                    className="lp13-user"
                   >
                     <UserAvatar
                       path={account.avatar_url}
                       name={userName}
-                      className="lp12-avatar size-7 text-xs"
+                      className="lp13-avatar size-7 text-xs"
                     />
-                    <span className="lp12-user-name">{userName}</span>
+                    <span className="lp13-user-name">{userName}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => open(null)}
-                    className="lp12-btn lp12-btn-line lp12-btn-sm"
+                    className="lp13-btn lp13-btn-line lp13-btn-sm"
                   >
                     Open terminal
                   </button>
@@ -149,10 +149,10 @@ function Landing() {
               ) : (
                 authReady && (
                   <>
-                    <Link to="/login" className="lp12-nav-login">
+                    <Link to="/login" className="lp13-nav-login">
                       Log in
                     </Link>
-                    <Link to="/register" className="lp12-btn lp12-btn-line lp12-btn-sm">
+                    <Link to="/register" className="lp13-btn lp13-btn-line lp13-btn-sm">
                       Register
                     </Link>
                   </>
@@ -163,14 +163,14 @@ function Landing() {
         </header>
         <main id="main">
           <LandingHero onOpen={() => open(null)} />
-          <LandingViews />
-          <LandingMore />
+          <LandingIntro />
+          <LandingTools />
           <LandingPlans {...(account?.email ? { email: account.email } : {})} />
           <LandingClose
             onOpen={() => open(null)}
             secondary={
               account ? null : (
-                <Link to="/register" className="lp12-btn lp12-btn-line">
+                <Link to="/register" className="lp13-btn lp13-btn-line">
                   Register
                 </Link>
               )
