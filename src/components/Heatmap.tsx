@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button';
 import { colorFor, COLUMN_MS, type Column, type HeatTrade } from '@/lib/heatmap-data';
 import { LONG_WINDOWS, loadRetentionStats, recordedOldestMs, retentionLine, setRecordedOldest, type RetentionStats, buildNavColumns, fillGaps, historyRange, loadRecorded, loadRecordedPage, loadRecorderStatus, pageEvery, pageSpanMs, peekRecordedPage, recordedEvery, snapshotsToColumns, thinColumns, type RecordedSnapshot, type RecorderStatus } from '@/lib/heatmap-recorded';
 import { bubbleBuyShare, bubbleNumber, bubbleRadius, dominantBubble } from '@/lib/heatmap-bubbles';
-import { DEFAULT_PRO, HEATMAP_PRO_KEY, restoreProSettings, scaleRange, scalePos, columnFlows, sessionProfile, replayAdvance, type ProSettings, type ColumnFlow } from '@/lib/heatmap-pro';
+import { DEFAULT_PRO, HEATMAP_PRO_KEY, ladderLabelRows, restoreProSettings, scaleRange, scalePos, columnFlows, sessionProfile, replayAdvance, type ProSettings, type ColumnFlow } from '@/lib/heatmap-pro';
+import { candleBodyWidth, candleLabel, candleSeconds, heatCandles } from '@/lib/heatmap-candles';
 import { MarkerEngine, type Marker } from '@/lib/heatmap-markers';
 import { AlertGate, DEFAULT_ALERTS, alertsKey, restoreAlerts, type AlertSettings } from '@/lib/heatmap-alerts';
 import { heatTape } from '@/lib/heatmap-tape';
@@ -20,7 +21,7 @@ import { orderBook } from '@/lib/order-book';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
 import { niceStep, heatColumnWidth, heatFitRows, heatMaxRows, depthRowSize } from '@/lib/tool-layout';
 import { toolDemoEnabled, demoHeatmap } from '@/lib/tool-demo';
-import { OFF_SLOTS, RecordedDecodeCache, capBubbles, paintSlots, viewSlots, windowSlotCount } from '@/lib/heatmap-view';
+import { OFF_SLOTS, RecordedDecodeCache, capBubbles, colorLut, paintSlots, viewSlots, windowSlotCount } from '@/lib/heatmap-view';
 import type { TradeBridge } from '@/components/LiveQuote';
 
 const AXIS_W = 72, AXIS_H = 26, COB_W = 92, SVP_W = 64;
@@ -74,7 +75,6 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     const tick = () => { void loadRetentionStats(symbol).then(v => { if (stopped || !v) return; setRetention(v); setRecordedOldest(v.first ? Date.parse(v.first) : null, symbol); }).catch(() => { /* status line falls back to generic text */ }); };
     tick(); const t = setInterval(tick, 300000); return () => { stopped = true; clearInterval(t); };
   }, [symbol, recordedPair]);
-  const [intensity, setIntensity] = useState(1);
   const [windowMin, setWindowMin] = useState<number>(15);
   const [grouping, setGrouping] = useState<number>(1);
   const [minBubble, setMinBubble] = useState(10000);
@@ -89,6 +89,8 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
   const [pro, setPro] = useState<ProSettings>(DEFAULT_PRO);
   useEffect(() => { try { setPro(restoreProSettings(localStorage.getItem(HEATMAP_PRO_KEY))); setBubbleUnit(restoreHeatmapUnit(localStorage.getItem(HEATMAP_UNIT_KEY))); } catch { /* unavailable browser storage */ } }, []);
   const updatePro = (patch: Partial<ProSettings>) => setPro(prev => { const next = { ...prev, ...patch }; if (!toolDemoEnabled()) { try { localStorage.setItem(HEATMAP_PRO_KEY, JSON.stringify(next)); } catch { /* unavailable browser storage */ } } return next; });
+  // Contrast is saved with the colours, so the picture a trader sets up is still there after a reload.
+  const intensity = pro.contrast, setIntensity = (contrast: number) => updatePro({ contrast });
   // The Tools panel edits Wall lines / Time & Sales / panel switches in storage and announces it; re-read so both stay in sync.
   useEffect(() => { const sync = () => { try { setWalls(restoreWallSettings(localStorage.getItem(HEATMAP_WALLS_KEY))); setPro(restoreProSettings(localStorage.getItem(HEATMAP_PRO_KEY))); } catch { /* unavailable browser storage */ } }; window.addEventListener('depthlens-heatmap-settings', sync); return () => window.removeEventListener('depthlens-heatmap-settings', sync); }, []);
   // Phones collapse ladder, lower panels and Time & Sales into toggles (off until tapped).
@@ -387,7 +389,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       }
       const norm = scaleHi;
       const topIdx0 = Math.floor(top / buffer.bucket), stepMs = stepMsCur;
-      const key = `${top}:${rows}:${g}:${scaleLo}:${scaleHi}:${c.intensity}:${c.pro.lowCut}:${c.pro.highCut}:${stepMs}:${buffer.bucket}`;
+      const key = `${top}:${rows}:${g}:${scaleLo}:${scaleHi}:${c.intensity}:${c.pro.palette}:${c.pro.lowCut}:${c.pro.highCut}:${stepMs}:${buffer.bucket}`;
       const rebuild = key !== cacheKey || off.height !== rows;
       if (off.height !== rows) off.height = rows;
       const firstTime = cols[0]?.time ?? 0;
@@ -402,7 +404,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         paintedTimes[slot] = col.time; paintedKind[slot] = kind; paintedData[slot] = data;
         todo.push({ slot, col });
       }
-      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, c.intensity);
+      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, c.intensity, c.pro.palette);
       cacheKey = key;
       lastDraw = { cols, colW, x0 };
       ctx.imageSmoothingEnabled = false; offCtx.imageSmoothingEnabled = false;
@@ -430,11 +432,14 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
         for (const w of wallList) {
           if ((w.status === 'pulled' && !ws.showPulled) || (w.status === 'broken' && !ws.showBroken)) continue;
-          const alpha = wallAlpha(w, nowT, ws.fadeMs), y = Math.round(priceToY(w.price, top, band, H)) + .5;
+          const alpha = wallAlpha(w, nowT, ws.fadeMs), full = wallWidth(w.peak, wallThr);
+          // Where red means size, the line runs thinner along the top of its row, so the row's own colour is never covered.
+          const beside = c.pro.palette !== 'classic', lw = beside ? Math.max(1, full / 2) : full;
+          const y = beside ? priceToY((Math.floor(w.index / g) + 1) * bs, top, band, H) - lw / 2 - 1 : Math.round(priceToY(w.price, top, band, H)) + .5;
           if (alpha <= .02 || y < 0 || y > H) continue;
           const xa = Math.max(0, xAt(w.start)), xb = w.endedAt === null ? W : Math.min(W, xAt(w.endedAt));
           const color = w.status === 'broken' ? cMuted : w.side === 'bid' ? cUp : cDown;
-          const lw = wallWidth(w.peak, wallThr), xe = Math.max(xa + 2, xb);
+          const xe = Math.max(xa + 2, xb);
           ctx.setLineDash(w.status === 'pulled' ? [5, 4] : []);
           // Dark halo keeps the line readable on top of bright liquidity cells.
           ctx.globalAlpha = alpha * .7; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineWidth = lw + 2;
@@ -500,6 +505,25 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       }
       Object.assign(canvas.dataset, { walls: String(wallLabels.length), wallStatuses: wallLabels.map(l => l.text.split(' · ')[2] ?? 'Active').join(',') });
       Object.assign(canvas.dataset, { rows: String(rows), bucket: String(buffer.bucket), depthSpan: String(depthSpan), columnWidth: String(colW), demo: String(demo), normalizationAt: String(normAt) });
+      // Candles over the heatmap (off by default): same columns, same time and price axes.
+      const candleSec = c.pro.candles ? candleSeconds(c.pro.candleSec, colW, stepMs) : 0;
+      let candleCount = 0;
+      if (candleSec) {
+        const cs = heatCandles(cols, firstVis - Math.ceil(candleSec * 1000 / stepMs), candleSec);
+        ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
+        for (const k of cs) {
+          const bw = candleBodyWidth((k.last - k.first + 1) * colW), cx = Math.round(x0 + (k.first + k.last + 1) / 2 * colW) + .5;
+          if (cx < -bw || cx > W + bw) continue;
+          const yo = priceToY(k.open, top, band, H), yc = priceToY(k.close, top, band, H), yh = priceToY(k.high, top, band, H), yl = priceToY(k.low, top, band, H);
+          const y = Math.round(Math.min(yo, yc)), h = Math.max(2, Math.round(Math.abs(yc - yo))), x = Math.round(cx - bw / 2);
+          // The dark edge keeps green and red readable on top of red and yellow liquidity.
+          ctx.fillStyle = 'rgba(3,7,16,.85)'; ctx.fillRect(Math.round(cx - 1.5), yh - 1, 3, yl - yh + 2); ctx.fillRect(x - 1, y - 1, bw + 2, h + 2);
+          ctx.fillStyle = k.close >= k.open ? cUp : cDown; ctx.fillRect(Math.round(cx - .5), yh, 1, Math.max(1, yl - yh)); ctx.fillRect(x, y, bw, h);
+          candleCount++;
+        }
+        ctx.restore();
+      }
+      Object.assign(canvas.dataset, { candles: String(candleCount), candleSec: String(candleSec) });
       // Trade bubbles: radius ∝ sqrt(volume), green buyer / red seller aggressor.
       bubbleHits = [];
       if (c.bubblesOn) {
@@ -530,9 +554,9 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         bubbleHits = capBubbles(bubbleHits);
         // Glossy volumetric spheres: split buy/sell wedge, radial shading, specular highlight, dark rim, thin stems.
         const path = [...bubbleHits].sort((m, n) => m.time - n.time || m.x - n.x);
-        // Trade path: green segment when price rises, red when it falls, drawn behind the spheres.
+        // Trade path: green segment when price rises, red when it falls, drawn behind the spheres (candles replace it).
         ctx.globalAlpha = .9; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
-        for (let i = 1; i < path.length; i++) {
+        for (let i = 1; !candleSec && i < path.length; i++) {
           const a = path[i - 1]!, b = path[i]!;
           ctx.strokeStyle = b.price > a.price ? cUp : b.price < a.price ? cDown : (b.trade.buy >= b.trade.sell ? cUp : cDown);
           ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
@@ -555,7 +579,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       }
       Object.assign(canvas.dataset, { bubbles: String(bubbleHits.length), largeBubbles: String(bubbleHits.filter(dot => dot.radius >= 11).length) });
 
-      // Price line through per-second last trade prices.
+      // Price line through per-second last trade prices; the candles show the same prices, so they replace it.
       ctx.beginPath();
       let started = false;
       for (let ci = Math.max(0, firstVis - 1); ci < N; ci++) {
@@ -569,7 +593,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
           started = true;
         }
       }
-      ctx.lineWidth = 1; ctx.strokeStyle = styles.getPropertyValue('--flow-text').trim(); ctx.stroke();
+      if (!candleSec) { ctx.lineWidth = 1; ctx.strokeStyle = styles.getPropertyValue('--flow-text').trim(); ctx.stroke(); }
 
       if (navOn() && Date.now() - tapeAt >= 500) {
         tapeAt = Date.now(); const out: NonNullable<typeof tapeReplay.current> = [];
@@ -651,7 +675,9 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
 
       // Color legend (bottom-left of the plot).
       const lw = 120, lh = 6, lx = 10, ly = H - 14;
-      for (let i = 0; i < lw; i++) { const [r, gg, bb] = colorFor(i / (lw - 1)); ctx.fillStyle = `rgb(${r},${gg},${bb})`; ctx.fillRect(lx + i, ly, 1, lh); }
+      // Dark plate: the size labels stay readable on any colour scheme.
+      ctx.globalAlpha = .75; ctx.fillStyle = cBg; ctx.fillRect(lx - 5, ly - 15, lw + 10, lh + 19); ctx.globalAlpha = 1;
+      for (let i = 0; i < lw; i++) { const [r, gg, bb] = colorFor(i / (lw - 1), c.pro.palette); ctx.fillStyle = `rgb(${r},${gg},${bb})`; ctx.fillRect(lx + i, ly, 1, lh); }
       ctx.fillStyle = cMuted; ctx.textAlign = 'left';
       ctx.fillText(compact(scaleLo), lx, ly - 3);
       ctx.textAlign = 'right'; ctx.fillText(`${compact(norm)} USDT`, lx + lw, ly - 3);
@@ -669,7 +695,8 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         for (let r = 0; r < rows; r++) { const v = book ? buffer.groupedCell(book, topIdx - r * g, g) : 0; vals.push(v); vmax = Math.max(vmax, v); }
         ctx.save(); ctx.beginPath(); ctx.rect(lx0, 0, ladderW, H); ctx.clip();
         ctx.font = `${Math.max(8, Math.min(10, rowH - 1))}px sans-serif`; ctx.textAlign = 'right';
-        const showNums = rowH >= 9;
+        const showNums = rowH >= 9, sizeRows = new Set(showNums ? [] : ladderLabelRows(vals.map((v, r) => { const idx = topIdx - r * g; return idx < pIdx || idx - g + 1 > pIdx ? v : 0; }), rowH));
+        const heat = colorLut(c.pro.palette), heatN = heat.length / 3 - 1;
         for (let r = 0; r < rows; r++) {
           const v = vals[r] ?? 0, idx = topIdx - r * g, y = r * rowH;
           const rowLow = idx - g + 1, isBid = idx < pIdx, isAsk = rowLow > pIdx;
@@ -677,14 +704,26 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
           const bestRow = (bb !== null && Math.floor(bb / buffer.bucket) >= rowLow && Math.floor(bb / buffer.bucket) <= idx) || (ba !== null && Math.floor(ba / buffer.bucket) >= rowLow && Math.floor(ba / buffer.bucket) <= idx);
           if (isPriceRow) { ctx.globalAlpha = .25; ctx.fillStyle = cMuted; ctx.fillRect(lx0, y, cobW, Math.max(1, rowH)); ctx.globalAlpha = 1; }
           if (v > 0 && vmax > 0 && (isBid || isAsk)) {
-            const len = Math.max(1, (cobW - 4) * Math.sqrt(v / vmax));
-            ctx.globalAlpha = .7; ctx.fillStyle = isBid ? cUp : cDown; ctx.fillRect(lx0 + 2, y + (rowH > 3 ? .5 : 0), len, Math.max(1, rowH - (rowH > 3 ? 1 : 0)));
+            const len = Math.max(1, (cobW - 8) * Math.sqrt(v / vmax));
+            ctx.globalAlpha = .7; ctx.fillStyle = isBid ? cUp : cDown; ctx.fillRect(lx0 + 6, y + (rowH > 3 ? .5 : 0), len, Math.max(1, rowH - (rowH > 3 ? 1 : 0)));
             ctx.globalAlpha = 1;
+            // The same colour this size has on the heatmap, so a red line leads straight to its number.
+            const hi = Math.round(scalePos(v, scaleLo, scaleHi, c.intensity) * heatN) * 3;
+            ctx.fillStyle = `rgb(${heat[hi]},${heat[hi + 1]},${heat[hi + 2]})`; ctx.fillRect(lx0 + 1, y, 4, Math.max(1, rowH));
             if (showNums) { ctx.fillStyle = styles.getPropertyValue('--flow-text').trim(); ctx.fillText(compact(v), lx0 + cobW - 3, y + rowH / 2 + 3); }
           }
           if (bestRow) { ctx.strokeStyle = styles.getPropertyValue('--flow-text').trim(); ctx.lineWidth = 1; ctx.strokeRect(lx0 + 1.5, y + .5, cobW - 3, Math.max(1, rowH - 1)); }
         }
-        canvas.dataset['ladderRows'] = String(rows); canvas.dataset['ladderRowH'] = rowH.toFixed(3);
+        // Thin rows: the biggest orders still get their size, on a dark tab so it reads over the bars.
+        if (sizeRows.size) {
+          ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'right';
+          for (const r of sizeRows) {
+            const text = compact(vals[r] ?? 0), tw = ctx.measureText(text).width, ty = Math.min(H - 20, Math.max(6, (r + .5) * rowH));
+            ctx.globalAlpha = .82; ctx.fillStyle = cBg; ctx.fillRect(lx0 + cobW - tw - 7, ty - 6, tw + 5, 12);
+            ctx.globalAlpha = 1; ctx.fillStyle = styles.getPropertyValue('--flow-text').trim(); ctx.fillText(text, lx0 + cobW - 4, ty + 3.5);
+          }
+        }
+        canvas.dataset['ladderRows'] = String(rows); canvas.dataset['ladderSizes'] = String(sizeRows.size); canvas.dataset['ladderRowH'] = rowH.toFixed(3);
         if (c.pro.svp) {
           const sx0 = lx0 + cobW;
           if (Date.now() - profileAt >= 1000) {
@@ -972,7 +1011,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       intensity, setIntensity, windowMin, setWindowMin, windows: [...WINDOWS, ...(recordedAvail ? LONG_WINDOWS : [])], grouping, setGrouping, groupings: GROUPINGS,
       minBubble, setMinBubble, bubblesOn, setBubblesOn, unit: bubbleUnit, selectUnit, coinLabel, walls, updateWalls, pro, updatePro, alerts, updateAlerts, mob, setMob,
       retentionText, historyText: recordedAvail ? historyText : null, recordedNote, signedIn: userId !== null,
-      reset: () => { const d = HEATMAP_VIEW_DEFAULT; setIntensity(d.intensity); setWindowMin(d.windowMin); setGrouping(d.grouping); setMinBubble(d.minBubble); setBubblesOn(d.bubblesOn); selectUnit('USDT'); updateWalls({ ...DEFAULT_WALLS }); updatePro({ ...DEFAULT_PRO }); updateAlerts({ ...DEFAULT_ALERTS }); setMob({ ladder: false, panels: false, tape: false }); resetViewRef.current?.(); },
+      reset: () => { const d = HEATMAP_VIEW_DEFAULT; setWindowMin(d.windowMin); setGrouping(d.grouping); setMinBubble(d.minBubble); setBubblesOn(d.bubblesOn); selectUnit('USDT'); updateWalls({ ...DEFAULT_WALLS }); updatePro({ ...DEFAULT_PRO }); updateAlerts({ ...DEFAULT_ALERTS }); setMob({ ladder: false, panels: false, tape: false }); resetViewRef.current?.(); },
     });
   });
   useEffect(() => () => heatmapUi.publish(null), []);

@@ -1,14 +1,17 @@
 // Browser-safe rules for the professional heatmap: colour scaling, ladder/profile rows,
 // lower-panel series (volume, CVD, imbalance) and saved settings. No sockets, no React.
-import { percentile, type Column } from './heatmap-data';
+import { HEAT_PALETTE_IDS, percentile, type Column, type HeatPaletteId } from './heatmap-data';
+import { HEAT_CANDLE_SECS } from './heatmap-candles';
 
 export type ProSettings = {
+  palette: HeatPaletteId; contrast: number; candles: boolean; candleSec: number;
   lowCut: number; highCut: number; autoFit: boolean;
   ladder: boolean; svp: boolean; tape: boolean; tapeMin: number; tapeBig: number;
   volume: boolean; cvd: boolean; imbalance: boolean; panelH: number; cvdSession: boolean; imbPct: number;
   pulled: boolean; iceberg: boolean; absorption: boolean; bubbleText: number;
 };
 export const DEFAULT_PRO: ProSettings = {
+  palette: 'bookmap', contrast: 1, candles: false, candleSec: 0,
   lowCut: 5, highCut: 99.5, autoFit: true,
   ladder: true, svp: true, tape: false, tapeMin: 0, tapeBig: 100000,
   volume: true, cvd: true, imbalance: true, panelH: 150, cvdSession: true, imbPct: 0.1,
@@ -27,6 +30,9 @@ export function restoreProSettings(raw: string | null): ProSettings {
       const d = DEFAULT_PRO[k], x = v[k];
       if (typeof x === typeof d && (typeof x !== 'number' || Number.isFinite(x))) (out as Record<string, unknown>)[k] = x;
     }
+    if (!HEAT_PALETTE_IDS.includes(out.palette)) out.palette = DEFAULT_PRO.palette;
+    if (!(HEAT_CANDLE_SECS as readonly number[]).includes(out.candleSec)) out.candleSec = DEFAULT_PRO.candleSec;
+    out.contrast = clamp(out.contrast, 0.2, 3);
     out.lowCut = clamp(out.lowCut, 0, 50); out.highCut = clamp(out.highCut, 80, 99.9);
     out.panelH = clamp(out.panelH, 60, 400); out.imbPct = clamp(out.imbPct, 0.05, 0.5);
     return out;
@@ -90,6 +96,16 @@ export function sessionProfile(cols: readonly Column[], bucket: number, now: num
 // Ladder sides for one book column: below the column's price = bids, above = asks.
 export function ladderSide(bucketIndex: number, priceIndex: number): 'bid' | 'ask' | 'mid' {
   return bucketIndex < priceIndex ? 'bid' : bucketIndex > priceIndex ? 'ask' : 'mid';
+}
+
+// Thin rows have no room for a number each, so the biggest orders get one: largest first, never closer than
+// `gap` px, and nothing below `share` of the biggest (small sizes would only add noise).
+export function ladderLabelRows(values: readonly number[], rowH: number, gap = 12, share = .12): number[] {
+  const max = values.reduce((m, v) => Math.max(m, v), 0);
+  if (!(max > 0) || !(rowH > 0)) return [];
+  const order = values.map((v, r) => ({ v, r })).filter(x => x.v >= max * share).sort((a, b) => b.v - a.v || a.r - b.r), picked: number[] = [];
+  for (const { r } of order) if (picked.every(p => Math.abs(p - r) * rowH >= gap)) picked.push(r);
+  return picked.sort((a, b) => a - b);
 }
 
 export const REPLAY_SPEEDS = [1, 5, 20, 60] as const;

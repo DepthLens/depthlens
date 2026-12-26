@@ -34,8 +34,35 @@ const STOPS: [number, [number, number, number]][] = [
   [0.93, [255, 165, 0]],
   [1, [255, 255, 245]],
 ];
-export function colorFor(t: number): [number, number, number] {
-  const x = Math.min(1, Math.max(0, t));
+// Colour schemes picked in Edit. Every one runs from the smallest resting size (0) to the largest (1).
+export const HEAT_PALETTE_IDS = ['bookmap', 'classic', 'literal'] as const;
+export type HeatPaletteId = typeof HEAT_PALETTE_IDS[number];
+export const HEAT_PALETTE_NAME: Record<HeatPaletteId, string> = { bookmap: 'Red = largest', classic: 'White = largest', literal: 'Red, yellow, black, white' };
+const PALETTES: Record<HeatPaletteId, [number, [number, number, number]][]> = {
+  classic: STOPS,
+  // Dark navy → blue → yellow → orange → red (the order Bookmap's default colours use).
+  bookmap: [
+    [0, [8, 14, 24]],
+    [0.16, [11, 30, 66]],
+    [0.34, [18, 66, 142]],
+    [0.5, [30, 122, 208]],
+    [0.62, [96, 184, 214]],
+    [0.73, [255, 222, 50]],
+    [0.86, [255, 142, 0]],
+    [1, [255, 26, 26]],
+  ],
+  // Largest red, then yellow, then black, smallest white.
+  literal: [
+    [0, [240, 243, 248]],
+    [0.36, [10, 10, 12]],
+    [0.5, [10, 10, 12]],
+    [0.74, [255, 216, 20]],
+    [0.86, [255, 150, 0]],
+    [1, [255, 26, 26]],
+  ],
+};
+export function colorFor(t: number, palette: HeatPaletteId = 'classic'): [number, number, number] {
+  const x = Math.min(1, Math.max(0, t)), STOPS = PALETTES[palette];
   for (let i = 1; i < STOPS.length; i++) {
     const [p1, c1] = STOPS[i]!;
     if (x <= p1) {

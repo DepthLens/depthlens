@@ -9,7 +9,12 @@ import { DomSettingsFields, DOM_ROW_EVENT, DOM_SYNC_EVENT, domRow } from '@/comp
 import { FlowRadarSettingsForm, RADAR_SYNC_EVENT, loadRadarState, readRadarState, saveRadarState, type RadarState } from '@/components/FlowRadarSettings';
 import { DOM_DEFAULT, DOM_KEY, restoreDomSettings, type DomSettings } from '@/lib/dom-ladder';
 import { resetToDefault } from '@/lib/edit-panel';
+import { HEAT_PALETTE_IDS, HEAT_PALETTE_NAME, colorFor, type HeatPaletteId } from '@/lib/heatmap-data';
+import { HEAT_CANDLE_SECS, candleLabel } from '@/lib/heatmap-candles';
 import { WALL_FADES, WALL_INFO, WALL_MIN_TIMES, WALL_PERCENTILES, wallAge } from '@/lib/heatmap-walls';
+
+// Swatches use the heatmap's own colours: smallest size on the left, largest on the right.
+const SCALE_CSS = Object.fromEntries(HEAT_PALETTE_IDS.map(id => [id, `linear-gradient(90deg, ${Array.from({ length: 21 }, (_, i) => `rgb(${colorFor(i / 20, id).join(',')})`).join(', ')})`])) as Record<HeatPaletteId, string>;
 
 export type EditSection = { id: string; name: string; body: ReactNode; reset: () => void };
 
@@ -33,7 +38,7 @@ export function EditPanel({ open, onClose, mobile, theme, button, sections, disa
 export function HeatmapEditSection({ mobile }: { mobile: boolean }) {
   const h = useSyncExternalStore(heatmapUi.subscribe, heatmapUi.get, () => null);
   if (!h) return <p className="px-3 text-xs text-t-muted">Heatmap settings appear here while the Heatmap is showing.</p>;
-  const on = 'bg-t-accent text-t-bg hover:bg-t-accent/90', off = 'text-t-muted hover:bg-t-border/50 hover:text-t-text';
+  const on = 'btn-accent', off = 'text-t-muted hover:bg-t-border/50 hover:text-t-text';
   const btn = `${mobile ? 'h-10 text-sm' : 'h-7 text-xs'} px-2`;
   const sw = 'data-[state=checked]:bg-t-accent data-[state=unchecked]:bg-t-border';
   const head = 'pt-3 text-[11px] font-semibold uppercase tracking-wide text-t-muted';
@@ -44,7 +49,15 @@ export function HeatmapEditSection({ mobile }: { mobile: boolean }) {
   return <div className={`space-y-1 px-3 ${mobile ? 'text-sm' : 'text-xs'}`} data-testid="heatmap-edit">
     <p data-testid="history-kept" className="text-t-muted">{h.retentionText}{h.recordedNote && ' · Live history only'}</p>
     {h.historyText && <p className="text-t-muted tabular-nums">{h.historyText}</p>}
-    <label className={row}>Contrast<input type="range" min={0.2} max={3} step={0.1} value={h.intensity} onChange={e => h.setIntensity(Number(e.target.value))} aria-label="Contrast" className="w-36 accent-current" /></label>
+    <div className={head}>Colours</div>
+    <div role="group" aria-label="Heatmap colours" className="space-y-1">{HEAT_PALETTE_IDS.map(id => <Button key={id} type="button" variant="ghost" aria-pressed={h.pro.palette === id} onClick={() => h.updatePro({ palette: id })} className={`flex w-full items-center justify-between gap-3 ${btn} ${h.pro.palette === id ? 'bg-t-border/60 text-t-text ring-1 ring-t-accent hover:bg-t-border/60 hover:text-t-text' : off}`}><span>{HEAT_PALETTE_NAME[id]}</span><span aria-hidden="true" className="h-3 w-32 shrink-0 rounded-sm" style={{ background: SCALE_CSS[id] }} /></Button>)}</div>
+    <p className="flex justify-between text-t-muted"><span>Bar: smallest order on the left</span><span>largest on the right</span></p>
+    <label className={row}><span>Contrast <span className="tabular-nums text-t-text">{h.intensity.toFixed(1)}</span></span><input type="range" min={0.2} max={3} step={0.1} value={h.intensity} onChange={e => h.setIntensity(Number(e.target.value))} aria-label="Contrast" className="w-36 accent-current" /></label>
+    <label className={row}><span>Hide smallest <span className="tabular-nums text-t-text">{h.pro.lowCut}%</span></span><input type="range" min={0} max={50} step={1} value={h.pro.lowCut} onChange={e => h.updatePro({ lowCut: Number(e.target.value) })} aria-label="Lower cut-off" className="w-36 accent-current" /></label>
+    <label className={row}><span>Full colour from top <span className="tabular-nums text-t-text">{(100 - h.pro.highCut).toFixed(1)}%</span></span><input type="range" min={0.1} max={20} step={0.1} value={Number((100 - h.pro.highCut).toFixed(1))} onChange={e => h.updatePro({ highCut: Number((100 - Number(e.target.value)).toFixed(1)) })} aria-label="Upper cut-off" className="w-36 accent-current" /></label>
+    <div className={head}>Candles</div>
+    <label className={row}>Candles on the heatmap<Switch aria-label="Toggle candles on the heatmap" checked={h.pro.candles} onCheckedChange={v => h.updatePro({ candles: v })} className={sw} /></label>
+    {h.pro.candles && <div className={row}>Candle time{pick<number>('Candle time', HEAT_CANDLE_SECS, h.pro.candleSec, v => h.updatePro({ candleSec: v }), candleLabel)}</div>}
     <div className={head}>Time window</div>{pick<number>('Time window', h.windows, h.windowMin, h.setWindowMin, winLabel)}
     <div className={head}>Grouping</div>{pick<number>('Grouping', h.groupings, h.grouping, h.setGrouping, g => `x${g}`)}
     <div className={head}>Trade bubbles</div>

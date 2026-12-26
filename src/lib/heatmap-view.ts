@@ -1,7 +1,7 @@
 // Browser-safe heatmap view rules: build and paint only what fits the screen.
 // Columns keep their right-anchored 3–12px width from the full window, but only the visible slots plus a
 // small lookback margin are built, decoded and painted, so long windows never allocate off-screen columns.
-import { colorFor, type Column } from './heatmap-data';
+import { colorFor, type Column, type HeatPaletteId } from './heatmap-data';
 import type { RecordedSnapshot } from './heatmap-recorded';
 import { scalePos } from './heatmap-pro';
 import { heatColumnWidth } from './tool-layout';
@@ -20,20 +20,22 @@ export function viewSlots(width: number, logicalN: number, margin = VIEW_MARGIN_
   return { colW, visible, build: Math.min(n, visible + margin) };
 }
 
-// Precomputed palette (4096 steps) so painting never allocates per cell; within one colour level of colorFor.
+// Precomputed palette per colour scheme (4096 steps) so painting never allocates per cell; within one colour level of colorFor.
 const LUT_SIZE = 4096;
-let lut: Uint8Array | null = null;
-export function colorLut(): Uint8Array {
-  if (lut) return lut;
+const luts = new Map<HeatPaletteId, Uint8Array>();
+export function colorLut(palette: HeatPaletteId = 'classic'): Uint8Array {
+  const known = luts.get(palette);
+  if (known) return known;
   const out = new Uint8Array(LUT_SIZE * 3);
-  for (let i = 0; i < LUT_SIZE; i++) { const [r, g, b] = colorFor(i / (LUT_SIZE - 1)); out[i * 3] = r; out[i * 3 + 1] = g; out[i * 3 + 2] = b; }
-  return (lut = out);
+  for (let i = 0; i < LUT_SIZE; i++) { const [r, g, b] = colorFor(i / (LUT_SIZE - 1), palette); out[i * 3] = r; out[i * 3 + 1] = g; out[i * 3 + 2] = b; }
+  luts.set(palette, out);
+  return out;
 }
 
 // Write one column's pixels into an RGBA buffer `width` pixels wide at column x (same rules as before:
 // grouped rows from the top bucket down, price-only transparent, gaps dim, tiny sizes transparent).
-export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col: Column, rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number) {
-  const table = colorLut(), data = col.data, n = data.length;
+export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col: Column, rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, palette: HeatPaletteId = 'classic') {
+  const table = colorLut(palette), data = col.data, n = data.length;
   for (let r = 0; r < rows; r++) {
     let value = 0;
     const rowTop = topIdx - r * g;
@@ -46,7 +48,7 @@ export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col:
 
 type Ctx2D = Pick<CanvasRenderingContext2D, 'createImageData' | 'putImageData'>;
 // Paint many slots with one ImageData per contiguous run of slots (one blit per run, not per column).
-export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number): number {
+export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, palette: HeatPaletteId = 'classic'): number {
   if (!todo.length || rows <= 0) return 0;
   todo.sort((a, b) => a.slot - b.slot);
   let runs = 0;
@@ -54,7 +56,7 @@ export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], ro
     let j = i + 1;
     while (j < todo.length && todo[j]!.slot === todo[j - 1]!.slot + 1) j++;
     const width = j - i, img = ctx.createImageData(width, rows);
-    for (let k = i; k < j; k++) fillColumn(img.data, width, k - i, todo[k]!.col, rows, topIdx, g, lo, hi, contrast);
+    for (let k = i; k < j; k++) fillColumn(img.data, width, k - i, todo[k]!.col, rows, topIdx, g, lo, hi, contrast, palette);
     ctx.putImageData(img, todo[i]!.slot, 0);
     runs++; i = j;
   }

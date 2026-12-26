@@ -28,10 +28,8 @@ export function HeatmapProPanel({ pro, update, alerts, updateAlerts, recordedNot
   return <div className={`space-y-1 ${mobile ? 'text-sm' : 'text-xs'}`} data-testid="heatmap-pro-panel">
     <p className="text-t-muted" data-testid="depth-note">{DEPTH_NOTE}</p>
     {recordedNote && <p className="text-t-muted">Live history only</p>}
-    <div className={head}>Colour scale</div>
+    <div className={head}>Price range</div>
     <Toggle mobile={mobile} label="Auto-fit price range" checked={pro.autoFit} onChange={v => update({ autoFit: v })} />
-    <label className="flex items-center justify-between gap-2 text-t-muted">Lower cut-off P{pro.lowCut}<input type="range" min={0} max={50} step={1} value={pro.lowCut} onChange={e => update({ lowCut: Number(e.target.value) })} aria-label="Lower cut-off" className="w-32 accent-current" /></label>
-    <label className="flex items-center justify-between gap-2 text-t-muted">Upper cut-off P{pro.highCut}<input type="range" min={80} max={99.9} step={0.1} value={pro.highCut} onChange={e => update({ highCut: Number(e.target.value) })} aria-label="Upper cut-off" className="w-32 accent-current" /></label>
     {!mobile && <>
       <div className={head}>Right side</div>
       <Toggle label="Order book ladder (COB)" checked={pro.ladder} onChange={v => update({ ladder: v })} />
