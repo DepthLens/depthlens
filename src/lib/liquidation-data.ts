@@ -28,6 +28,8 @@ export function parseBybitLiq(message: any, symbol: string): LiqEvent[] {
   const rows = Array.isArray(message?.data) ? message.data : message?.data ? [message.data] : [];
   return rows.flatMap((r: any) => { if (r?.s !== symbol) return []; const side: LiqSide | null = r.S === 'Buy' ? 'long' : r.S === 'Sell' ? 'short' : null; const e = side && make(Number(r.T), side, Number(r.p), Number(r.v)); return e ? [e] : []; });
 }
+/** What the feed leaves out. Binance sends only the largest liquidation of each second, so its bars are a sample, not a total. */
+export const liqCoverage = (source: 'binance' | 'bybit') => source === 'binance' ? ' · Binance sends only the largest per second: not a total' : ' · Bybit sends all of them, at the bankruptcy price';
 export type LiqBar = { time: number; long: number; short: number };
 /** Sum per candle of the chart's own timeframe (ms bucket start), in USDT or coin. */
 export function bucketLiq(events: LiqEvent[], minutes: number, unit: LiqSettings['unit']): LiqBar[] {

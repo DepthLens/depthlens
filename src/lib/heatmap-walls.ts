@@ -4,7 +4,7 @@ import { percentile, type Column } from './heatmap-data';
 
 export type WallStatus = 'active' | 'held' | 'pulled' | 'broken';
 export type WallSide = 'bid' | 'ask';
-export type Wall = { index: number; price: number; side: WallSide; start: number; lastSeen: number; size: number; peak: number; status: WallStatus; touched: boolean; endedAt: number | null };
+export type Wall = { index: number; price: number; side: WallSide; start: number; lastSeen: number; size: number; peak: number; status: WallStatus; touched: boolean; endedAt: number | null; last: number; eaten: number; removed: number };
 export type WallSettings = { on: boolean; percentile: number; minMs: number; fadeMs: number; showPulled: boolean; showBroken: boolean };
 
 export const WALL_PERCENTILES = [0.5, 1, 2] as const; // top % of visible resting sizes
@@ -71,6 +71,11 @@ export function detectWalls(cols: readonly Column[], bucket: number, lo: number,
     const [low, high] = extremes(c), traded = Number.isFinite(low);
     for (const w of [...live.values()]) {
       const lowEdge = w.index * bucket, highEdge = lowEdge + bucket, v = cellOf(c, w.index);
+      // What left the level since the last column was either traded against it or cancelled.
+      const drop = w.last - v, hit = c.trades.get(w.index), took = hit ? (w.side === 'bid' ? hit.sell : hit.buy) : 0;
+      if (drop > 0) { const e = Math.min(drop, took); w.eaten += e; w.removed += drop - e; }
+      else w.removed = Math.max(0, w.removed + drop); // orders that came back were not taken away for good
+      w.last = v;
       if (traded && (w.side === 'bid' ? low < lowEdge : high > highEdge)) { finish(w, 'broken', t); continue; }
       const touching = traded && (w.side === 'bid' ? low <= highEdge : high >= lowEdge);
       if (touching) w.touched = true;
@@ -98,7 +103,7 @@ export function detectWalls(cols: readonly Column[], bucket: number, lo: number,
       else { cand = { start: t, lastSeen: t, side }; candidates.set(i, cand); }
       if (t - cand.start >= s.minMs) {
         candidates.delete(i);
-        live.set(i, { index: i, price: (i + 0.5) * bucket, side, start: cand.start, lastSeen: t, size: v, peak: v, status: 'active', touched: false, endedAt: null });
+        live.set(i, { index: i, price: (i + 0.5) * bucket, side, start: cand.start, lastSeen: t, size: v, peak: v, status: 'active', touched: false, endedAt: null, last: v, eaten: 0, removed: 0 });
       }
     }
     for (const [i, cand] of candidates) if (t - cand.lastSeen > tol) candidates.delete(i);
@@ -111,6 +116,18 @@ export function wallAlpha(w: Wall, now: number, fadeMs: number): number {
   if (w.endedAt === null) return 1;
   const left = 1 - (now - w.endedAt) / fadeMs;
   return Math.max(0, Math.min(1, left)) * (w.status === 'pulled' ? 0.55 : 0.85);
+}
+
+/** Share (0..1) of everything that left the wall which was really traded; null while almost nothing has left. */
+export function wallEaten(w: Pick<Wall, 'eaten' | 'removed' | 'peak'>): number | null {
+  const left = w.eaten + w.removed;
+  return left > 0 && left >= w.peak * .2 ? w.eaten / left : null;
+}
+
+/** How a finished wall ended: the larger part, traded away or taken back. */
+export function eatenText(eaten: number | null, status: WallStatus): string {
+  if (eaten === null || (status === 'pulled' && eaten < .05)) return '';
+  return eaten >= .5 || status === 'pulled' ? ` · ${Math.round(eaten * 100)}% traded` : ` · ${Math.round((1 - eaten) * 100)}% pulled`;
 }
 
 export function wallAge(ms: number): string {

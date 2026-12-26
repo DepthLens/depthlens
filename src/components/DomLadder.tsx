@@ -3,14 +3,15 @@ import { X, Crosshair } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { orderBook } from '@/lib/order-book';
+import { flowNow, flowStore } from '@/lib/taker-orders';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
 import { toolDemoEnabled } from '@/lib/tool-demo';
 import type { TradeBridge } from '@/components/LiveQuote';
-import { DOM_GROUPINGS, DOM_KEY, DOM_DEFAULT, autoMultiple, buildLadder, clampWidth, demoBook, flashes, isWall, median, restoreDomSettings, type DomSettings } from '@/lib/dom-ladder';
+import { DOM_CHANGE_MS, DOM_DEFAULT, DOM_GROUPINGS, DOM_KEY, DOM_TRADED_MS, autoMultiple, buildLadder, clampWidth, demoBook, demoDomFlow, flashes, isWall, median, orderChange, restoreDomSettings, rowKey, tradedRows, type DomSettings, type RowSizes } from '@/lib/dom-ladder';
 
 const compact = (n: number) => n >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e4 ? `${(n / 1e3).toFixed(1)}K` : n >= 100 ? n.toFixed(0) : n >= 1 ? n.toFixed(2) : n > 0 ? n.toPrecision(2) : '';
 const demoPrice = (s: string) => s === 'ETHUSDT' ? 3000 : s === 'DOGEUSDT' ? .15 : 68000;
-type Hit = { side: 'ask' | 'bid'; index: number; price: number; coin: number; usdt: number; cumCoin: number; cumUsdt: number; ticks: number; pct: number };
+type Hit = { side: 'ask' | 'bid'; index: number; price: number; coin: number; usdt: number; cumCoin: number; cumUsdt: number; ticks: number; pct: number; share: number; traded: number; change: number | null };
 
 export function DomLadder({ symbol, spec, bridge, mobile, onClose, floating = false, paused = false }: { symbol: string; spec: PriceSpec; bridge: MutableRefObject<TradeBridge>; mobile: boolean; onClose: () => void; floating?: boolean; paused?: boolean }) {
   // Floating: fills its window (the per-frame canvas size read reacts to window resizing); paused skips drawing only.
@@ -36,6 +37,7 @@ export function DomLadder({ symbol, spec, bridge, mobile, onClose, floating = fa
     const fake = demo ? demoBook(demoPrice(symbol), spec.minMove) : null;
     let frame = 0, last = 0, multiple = 0, key = '', dir = 0, label = '';
     let prev = new Map<string, number>(); const flashUntil = new Map<string, number>();
+    let past: RowSizes[] = [], traded = new Map<string, number>(), recent = new Map<string, number>(), flowAt = 0, flowKey = '', known = false;
     const draw = (now: number) => {
       frame = requestAnimationFrame(draw);
       if (now - last < 100 || pausedRef.current) return;
@@ -65,7 +67,7 @@ export function DomLadder({ symbol, spec, bridge, mobile, onClose, floating = fa
       if (h.ask) h.ask.textContent = fmt(bestAsk);
       if (h.mid) h.mid.textContent = fmt(mid);
       if (h.sync) h.sync.style.display = synced ? 'none' : 'flex';
-      if (h.note) h.note.textContent = `Order book from ${srcName} only`;
+      if (h.note) h.note.textContent = `Order book from ${srcName} only${s.flow ? ' · beside each side: traded 60 s, orders added + / pulled − 10 s' : ''}`;
       // Canvas sizing
       const dpr = window.devicePixelRatio || 1, W = wrap.clientWidth, H = wrap.clientHeight;
       if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); canvas.style.width = `${W}px`; canvas.style.height = `${H}px`; }
@@ -82,6 +84,28 @@ export function DomLadder({ symbol, spec, bridge, mobile, onClose, floating = fa
       if (h.imb) h.imb.style.width = `${(bidShare * 100).toFixed(1)}%`;
       if (h.imbText) h.imbText.textContent = `${Math.round(bidShare * 100)}% / ${100 - Math.round(bidShare * 100)}%`;
       const med = median(all);
+      // Traded and added / pulled per row. Rows live on a fixed grid, so an earlier book compares row by row.
+      const wall = Date.now(), fk0 = `${key}:${row}`;
+      if (s.flow) {
+        if (fk0 !== flowKey) { flowKey = fk0; past = []; flowAt = 0; }
+        if (synced && wall - flowAt >= 500) {
+          flowAt = wall;
+          const sizes = new Map<string, number>();
+          for (let i = 0; i < n; i++) { sizes.set(rowKey(true, L.bidStart - i), L.bidCoin[i] ?? 0); sizes.set(rowKey(false, L.askStart + i), L.askCoin[i] ?? 0); }
+          past.push({ time: wall, coin: sizes });
+          while (past.length > 1 && past[1]!.time <= wall - DOM_CHANGE_MS) past.shift();
+          const flow = demo ? demoDomFlow(L, wall) : null, store = tick?.exchange && tick.exchange === dbg.source ? flowStore(tick.exchange, symbol) : null, shift = store ? flowNow(symbol) - Date.now() : 0;
+          // Trades and book must come from the same exchange, or the numbers would not belong together.
+          const fills = flow?.fills ?? store?.recent ?? [];
+          if (flow) past = [flow.before];
+          traded = tradedRows(fills, row, wall - DOM_TRADED_MS + shift); recent = tradedRows(fills, row, (past[0]?.time ?? wall) + shift);
+          // Without this exchange's own trades over the whole window, eaten size would look like pulled size.
+          known = flow !== null || (!!store && store.runStart !== null && store.runStart <= (past[0]?.time ?? wall) + shift);
+        }
+        if (!synced) past = [];
+      }
+      const before = known && past[0] && wall - past[0].time >= DOM_CHANGE_MS * .8 ? past[0].coin : null;
+      const flowOf = (bid: boolean, index: number, coin: number) => { const k = rowKey(bid, index); return { traded: s.flow ? traded.get(k) ?? 0 : 0, change: s.flow && before ? orderChange(before.get(k), coin, recent.get(k) ?? 0) : null }; };
       const cols = s.cumulative ? [0, .27, .58, .85, 1] : [0, .33, .67, 1];
       const x = (i: number) => (cols[i] ?? 1) * W;
       const total = (2 * n + 1) * rowH, maxScroll = Math.max(0, (total - H) / 2 + rowH * 2);
@@ -91,14 +115,15 @@ export function DomLadder({ symbol, spec, bridge, mobile, onClose, floating = fa
       const nextPrev = new Map<string, number>(), list: Hit[] = [];
       const ref = Number.isFinite(livePrice) ? livePrice : mid;
       let cumA = 0, cumAU = 0, cumB = 0, cumBU = 0;
-      const rowsOut: { y: number; side: 'ask' | 'bid'; i: number; price: number; v: number; cum: number }[] = [];
+      const rowsOut: { y: number; side: 'ask' | 'bid'; i: number; price: number; v: number; cum: number; traded: number; change: number | null }[] = [];
       for (let i = 0; i < n; i++) {
         cumA += L.askCoin[i] ?? 0; cumAU += L.asks[i] ?? 0; cumB += L.bidCoin[i] ?? 0; cumBU += L.bids[i] ?? 0;
         const ap = (L.askStart + i) * row, bp = (L.bidStart - i) * row;
-        rowsOut.push({ y: top + (n - 1 - i) * rowH, side: 'ask', i, price: ap, v: askV[i] ?? 0, cum: usd ? cumAU : cumA });
-        rowsOut.push({ y: top + (n + 1 + i) * rowH, side: 'bid', i, price: bp, v: bidV[i] ?? 0, cum: usd ? cumBU : cumB });
-        list.push({ side: 'ask', index: i, price: ap, coin: L.askCoin[i] ?? 0, usdt: L.asks[i] ?? 0, cumCoin: cumA, cumUsdt: cumAU, ticks: Math.round((ap - ref) / spec.minMove), pct: (ap - ref) / ref * 100 });
-        list.push({ side: 'bid', index: i, price: bp, coin: L.bidCoin[i] ?? 0, usdt: L.bids[i] ?? 0, cumCoin: cumB, cumUsdt: cumBU, ticks: Math.round((bp - ref) / spec.minMove), pct: (bp - ref) / ref * 100 });
+        const af = flowOf(false, L.askStart + i, L.askCoin[i] ?? 0), bf = flowOf(true, L.bidStart - i, L.bidCoin[i] ?? 0);
+        rowsOut.push({ y: top + (n - 1 - i) * rowH, side: 'ask', i, price: ap, v: askV[i] ?? 0, cum: usd ? cumAU : cumA, ...af });
+        rowsOut.push({ y: top + (n + 1 + i) * rowH, side: 'bid', i, price: bp, v: bidV[i] ?? 0, cum: usd ? cumBU : cumB, ...bf });
+        list.push({ side: 'ask', index: i, price: ap, coin: L.askCoin[i] ?? 0, usdt: L.asks[i] ?? 0, cumCoin: cumA, cumUsdt: cumAU, ticks: Math.round((ap - ref) / spec.minMove), pct: (ap - ref) / ref * 100, share: askSum > 0 ? (askV[i] ?? 0) / askSum : 0, ...af });
+        list.push({ side: 'bid', index: i, price: bp, coin: L.bidCoin[i] ?? 0, usdt: L.bids[i] ?? 0, cumCoin: cumB, cumUsdt: cumBU, ticks: Math.round((bp - ref) / spec.minMove), pct: (bp - ref) / ref * 100, share: bidSum > 0 ? (bidV[i] ?? 0) / bidSum : 0, ...bf });
       }
       hits.current = list;
       for (const r of rowsOut) {
@@ -121,6 +146,15 @@ export function DomLadder({ symbol, spec, bridge, mobile, onClose, floating = fa
         ctx.fillStyle = text;
         if (ask) { ctx.textAlign = 'right'; ctx.fillText(compact(r.v), x(3) - 6, cy); }
         else { ctx.textAlign = 'left'; ctx.fillText(compact(r.v), 6, cy); }
+        if (s.flow) {
+          // The half this side leaves empty: traded next to the price, orders added or pulled at the outer edge.
+          const scale = usd ? r.price : 1, font = ctx.font, near = ask ? x(1) - 4 : x(2) + 4, far = ask ? 6 : x(3) - 6;
+          ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+          if (r.traded > 0) { ctx.fillStyle = ask ? up : down; ctx.textAlign = ask ? 'right' : 'left'; ctx.fillText(compact(r.traded * scale), near, cy); }
+          const ch = r.change === null ? 0 : r.change * scale;
+          if (Math.abs(ch) >= Math.max(med * .1, 1e-9)) { ctx.fillStyle = muted; ctx.textAlign = ask ? 'left' : 'right'; ctx.fillText(`${ch > 0 ? '+' : '−'}${compact(Math.abs(ch))}`, far, cy); }
+          ctx.font = font;
+        }
         if (s.cumulative) { ctx.fillStyle = muted; ctx.textAlign = 'right'; ctx.fillText(compact(r.cum), W - 4, cy); }
         if (s.walls && isWall(r.v, med, s.wallMultiple)) {
           ctx.strokeStyle = accent; ctx.lineWidth = 1.5; ctx.strokeRect(1, r.y + 1, W - 2, rowH - 3);
@@ -146,8 +180,8 @@ export function DomLadder({ symbol, spec, bridge, mobile, onClose, floating = fa
         const hit = idx >= 0 && idx < n ? list.find(l => l.side === 'ask' && l.index === n - 1 - idx) : idx > n && idx <= 2 * n ? list.find(l => l.side === 'bid' && l.index === idx - n - 1) : undefined;
         if (!hv || !hit) tip.style.display = 'none';
         else {
-          tip.style.display = 'block'; tip.style.top = `${Math.min(H - 90, Math.max(0, hv.y + 12))}px`;
-          tip.textContent = `${hit.side === 'ask' ? 'Ask' : 'Bid'} ${formatPrice(hit.price, spec)}\nSize: ${compact(hit.usdt) || '0'} USDT · ${hit.coin.toLocaleString('en-US', { maximumFractionDigits: 4 })} coin\nCumulative: ${compact(hit.cumUsdt) || '0'} USDT · ${hit.cumCoin.toLocaleString('en-US', { maximumFractionDigits: 4 })} coin\nDistance: ${hit.pct >= 0 ? '+' : ''}${hit.pct.toFixed(3)}% · ${hit.ticks} ticks`;
+          tip.style.display = 'block'; tip.style.top = `${Math.min(H - 140, Math.max(0, hv.y + 12))}px`;
+          tip.textContent = `${hit.side === 'ask' ? 'Ask' : 'Bid'} ${formatPrice(hit.price, spec)}\nSize: ${compact(hit.usdt) || '0'} USDT · ${hit.coin.toLocaleString('en-US', { maximumFractionDigits: 4 })} coin\nCumulative: ${compact(hit.cumUsdt) || '0'} USDT · ${hit.cumCoin.toLocaleString('en-US', { maximumFractionDigits: 4 })} coin\nDistance: ${hit.pct >= 0 ? '+' : ''}${hit.pct.toFixed(3)}% · ${hit.ticks} ticks\nShare: ${(hit.share * 100).toFixed(1)}% of the ${hit.side === 'ask' ? 'asks' : 'bids'} shown${s.flow ? `\nTraded in 60 s: ${compact(hit.traded * hit.price) || '0'} USDT${hit.change === null ? '' : `\nOrders in 10 s: ${hit.change >= 0 ? '+' : '−'}${compact(Math.abs(hit.change) * hit.price) || '0'} USDT ${hit.change >= 0 ? 'added' : 'pulled'}`}` : ''}`;
         }
       }
       root.dataset['bestBid'] = String(bestBid); root.dataset['bestAsk'] = String(bestAsk); root.dataset['rowSize'] = String(row);
@@ -204,6 +238,7 @@ export function DomSettingsFields({ settings, change, rowLabel }: { settings: Do
       <label className="flex items-center justify-between gap-2"><span className="text-t-muted">Rows per side</span><select aria-label="Rows per side" className={sel} value={settings.rows} onChange={e => change({ ...settings, rows: Number(e.target.value) as DomSettings['rows'] })}>{[15, 25, 40].map(r => <option key={r} value={r}>{r}</option>)}</select></label>
       <label className="flex items-center justify-between gap-2"><span className="text-t-muted">Unit</span><select aria-label="Unit" className={sel} value={settings.unit} onChange={e => change({ ...settings, unit: e.target.value === 'coin' ? 'coin' : 'usdt' })}><option value="usdt">USDT notional</option><option value="coin">Coin</option></select></label>
       <label className="flex min-h-9 items-center justify-between"><span className="text-t-muted">Cumulative column</span><Switch aria-label="Cumulative column" checked={settings.cumulative} onCheckedChange={v => change({ ...settings, cumulative: v })} className="data-[state=checked]:bg-t-accent data-[state=unchecked]:bg-t-border" /></label>
+      <label className="flex min-h-9 items-center justify-between" title="Coloured: traded at that price in the last 60 seconds. Grey: orders added (+) or pulled (−) in the last 10 seconds, without what was traded."><span className="text-t-muted">Traded, added and pulled</span><Switch aria-label="Traded, added and pulled" checked={settings.flow} onCheckedChange={v => change({ ...settings, flow: v })} className="data-[state=checked]:bg-t-accent data-[state=unchecked]:bg-t-border" /></label>
       <label className="flex min-h-9 items-center justify-between"><span className="text-t-muted">Walls</span><Switch aria-label="Walls" checked={settings.walls} onCheckedChange={v => change({ ...settings, walls: v })} className="data-[state=checked]:bg-t-accent data-[state=unchecked]:bg-t-border" /></label>
       <label className="flex items-center justify-between gap-2"><span className="text-t-muted">Wall threshold</span><span className="flex items-center gap-2"><input aria-label="Wall threshold" type="range" min={2} max={10} step={.5} value={settings.wallMultiple} onChange={e => change({ ...settings, wallMultiple: Number(e.target.value) })} className="accent-[var(--t-accent)]" /><span className="w-10 text-right tabular-nums">{settings.wallMultiple}×</span></span></label>
       <label className="flex min-h-9 items-center justify-between"><span className="text-t-muted">Flash changes</span><Switch aria-label="Flash changes" checked={settings.flash} onCheckedChange={v => change({ ...settings, flash: v })} className="data-[state=checked]:bg-t-accent data-[state=unchecked]:bg-t-border" /></label>

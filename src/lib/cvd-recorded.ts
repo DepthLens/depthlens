@@ -82,7 +82,7 @@ export function mergeRecordedCvd(a: { from: number; now: number; pages: (CvdPage
   const out = new Map<number, DeltaBar>();
   for (const p of a.pages) {
     if (!p) return null;
-    for (const [m, [bc, sc, bq, sq]] of p.minutes) if (m >= a.from) out.set(m, deltaBar(m, bq - sq, bc - sc));
+    for (const [m, [bc, sc, bq, sq]] of p.minutes) if (m >= a.from) out.set(m, { ...deltaBar(m, bq - sq, bc - sc), vol: bq + sq, volCoin: bc + sc });
   }
   if (a.cutoff !== null) {
     let i = a.trades.length;
@@ -90,8 +90,9 @@ export function mergeRecordedCvd(a: { from: number; now: number; pages: (CvdPage
     for (; i < a.trades.length; i++) {
       const t = a.trades[i]; if (!t) continue; if (t.time > a.now + 60000) continue;
       const m = Math.floor(t.time / 60000) * 60000; if (m < a.from) continue;
-      let b = out.get(m); if (!b) { b = deltaBar(m, 0, 0); out.set(m, b); }
+      let b = out.get(m); if (!b) { b = { ...deltaBar(m, 0, 0), vol: 0, volCoin: 0 }; out.set(m, b); }
       const s = t.sell ? -1 : 1;
+      b.vol = (b.vol ?? 0) + t.size * t.price; b.volCoin = (b.volCoin ?? 0) + t.size;
       b.quote += s * t.size * t.price; b.coin += s * t.size;
       b.quoteHigh = Math.max(b.quoteHigh, b.quote); b.quoteLow = Math.min(b.quoteLow, b.quote);
       b.coinHigh = Math.max(b.coinHigh, b.coin); b.coinLow = Math.min(b.coinLow, b.coin); b.path = true;

@@ -1,7 +1,7 @@
 import { useRecordedSymbol } from '@/hooks/use-recorded-symbol';
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import { LineStyle, type IPriceLine } from 'lightweight-charts';
-import { buildProfile, loadProfile, profileData, applyProfileDelta, subscribeProfileTrades, periodRange, RANGE_LABEL, type ProfileSettings } from '@/lib/volume-profile';
+import { buildProfile, loadProfile, profileData, applyProfileDelta, subscribeProfileTrades, periodRange, dayLevels, finishedDays, untouchedPocs, loadDayCandles, profileNodes, DAY_CANDLE_MS, RANGE_LABEL, type ProfileSettings } from '@/lib/volume-profile';
 import { coverageNote, levelStats, loadTradeProfile, nakedPocs, profileBin, subscribeTail, tailAfter, type Level } from '@/lib/volume-profile-recorded';
 import { toolDemoEnabled } from '@/lib/tool-demo';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
@@ -18,7 +18,7 @@ export function VolumeProfile({ chartRef, hostRef, source, symbol, settings, spe
     const primitive=new ProfilePrimitive(api,settings,api.colors,mobile);
     api.series.attachPrimitive(primitive);api.probes.add(primitive);
     const lines=new Map<string,IPriceLine>();
-    const nativeProbe:OverlayProbe={pause:value=>primitive.pause(value),samples:()=>[...lines,...nakedLines].map(([name,line])=>nativeLineSample(api,name,line))};
+    const nativeProbe:OverlayProbe={pause:value=>primitive.pause(value),samples:()=>[...lines,...nakedLines,...dayLines].map(([name,line])=>nativeLineSample(api,name,line))};
     api.probes.add(nativeProbe);
     let disposed=false,dragging=false,dirty=true, timer:ReturnType<typeof setTimeout>|undefined;
     let fromTime=0,toTime=0,previousStep=0;
@@ -44,8 +44,8 @@ export function VolumeProfile({ chartRef, hostRef, source, symbol, settings, spe
       const now=Date.now(),{from,to}=window_();
       const p=buildProfile(data.candles,data.live,bottom,top,spec.minMove,settings,from,to,previousStep);previousStep=p.step;
       fromTime=from;toTime=to;
-      primitive.rows=p.rows;primitive.total=p.total;primitive.split=p.split;primitive.delta=false;dirty=false;
-      note.textContent=prefix+(data.error||(!p.total?'Loading volume history…':`VPVR · ${settings.range} · ${p.rows.length} rows${from<now-3*86400000?' · Showing last 3 days':''}${demo?'':' · Source: candles/live'}`));
+      primitive.rows=p.rows;primitive.total=p.total;primitive.split=p.split;primitive.delta=settings.delta&&p.split;primitive.nodes=settings.nodes?profileNodes(p.rows):[];dirty=false;
+      note.textContent=prefix+(data.error||(!p.total?'Loading volume history…':`VPVR · ${settings.range} · ${p.rows.length} rows · value area ${settings.valueArea}%${from<now-3*86400000?' · Showing last 3 days':''}${demo?'':' · Estimated from 1m candles, live trades exact'}`));
       note.dataset['total']=String(p.total);note.dataset['rows']=String(p.rows.length);note.dataset['source']=source;delete note.dataset['coverage'];
       setLines(p);
       primitive.refresh();
@@ -64,9 +64,9 @@ export function VolumeProfile({ chartRef, hostRef, source, symbol, settings, spe
         for(const t of live)trades.push({time:t.time,price:t.price,volume:t.size,buy:t.buy});
         const p=buildProfile([],trades,bottom,top,spec.minMove,settings,from,open?Infinity:to,previousStep);previousStep=p.step;
         fromTime=from;toTime=open?Infinity:to;cutoff=open?rec.cutoff:Infinity;liveOpen=open;recordedReady=true;
-        primitive.rows=p.rows;primitive.total=p.total;primitive.split=true;primitive.delta=settings.delta;
+        primitive.rows=p.rows;primitive.total=p.total;primitive.split=true;primitive.delta=settings.delta;primitive.nodes=settings.nodes?profileNodes(p.rows):[];
         const coverage=coverageNote(rec,from,live.length>0);
-        note.textContent=`VPVR · ${RANGE_LABEL[settings.range]} · ${p.rows.length} rows · Source: recorded trades (Binance ${symbol})${coverage?` · ${coverage}`:''}${open&&source!=='binance'?' · newest trades refresh every 10s':''}`;
+        note.textContent=`VPVR · ${RANGE_LABEL[settings.range]} · ${p.rows.length} rows · value area ${settings.valueArea}% · Source: recorded trades (Binance ${symbol})${coverage?` · ${coverage}`:''}${open&&source!=='binance'?' · newest trades refresh every 10s':''}`;
         note.dataset['total']=String(p.total);note.dataset['rows']=String(p.rows.length);note.dataset['source']='recorded';note.dataset['coverage']=coverage;note.dataset['bin']=String(bin);note.dataset['from']=String(from);note.dataset['to']=String(to);
         setLines(p);
         primitive.refresh();
@@ -85,7 +85,7 @@ export function VolumeProfile({ chartRef, hostRef, source, symbol, settings, spe
     };
     // Naked POCs: previous UTC days' POCs that no later traded price has reached yet (recorded BTCUSDT only).
     const nakedLines=new Map<string,IPriceLine>();
-    let nakedAt=0;
+    let nakedAt=0,nakedFailed=false;
     const clearNaked=()=>{if(!api.disposed)for(const l of nakedLines.values())api.series.removePriceLine(l);nakedLines.clear();};
     const updateNaked=async()=>{
       if(!recorded||!settings.naked||disposed){clearNaked();return;}
@@ -104,8 +104,28 @@ export function VolumeProfile({ chartRef, hostRef, source, symbol, settings, spe
         clearNaked();
         for(const n of naked){const label=new Date(n.day).toLocaleDateString('en-GB',{day:'numeric',month:'short',timeZone:'UTC'});nakedLines.set(`nPOC ${label}`,api.series.createPriceLine({price:Math.round(n.price/spec.minMove)*spec.minMove,color:api.colors.muted,lineWidth:1,lineStyle:LineStyle.Dotted,axisLabelVisible:false,title:`nPOC ${label}`}));}
         note.dataset['naked']=String(naked.length);
-      }catch{nakedAt=0;}
+      nakedFailed=false;}catch{nakedAt=0;nakedFailed=true;}
     };
+    // Levels of earlier UTC days for every pair, from candles: yesterday's POC and value area, and POCs price has not come back to.
+    const dayLines=new Map<string,IPriceLine>();
+    const updateDays=async()=>{
+      const wantNaked=settings.naked&&(!recorded||nakedFailed),wantDay=settings.prevDay&&settings.range!=='Yesterday';
+      if(demo||disposed||(!wantDay&&!wantNaked))return;
+      try{
+        const five=await loadDayCandles(source,symbol);if(disposed||api.disposed||!five.length)return;
+        const now=Date.now(),yesterday=Math.floor(now/86400000)*86400000-86400000;
+        const minute=profileData(source,symbol).candles,fine=finishedDays(minute,now,60000).includes(yesterday);
+        const days=finishedDays(five,now,DAY_CANDLE_MS).flatMap(d=>dayLevels(d===yesterday&&fine?minute:five,d,spec.minMove,settings.valueArea)??[]);
+        const want=new Map<string,number>(),y=days.find(d=>d.day===yesterday);
+        if(wantDay&&y)for(const [name,price] of [['Prev POC',y.poc],['Prev VAH',y.vah],['Prev VAL',y.val]] as const)want.set(name,price);
+        if(wantNaked)for(const n of untouchedPocs(days,five))if(!(wantDay&&n.day===yesterday))want.set(`nPOC ${new Date(n.day).toLocaleDateString('en-GB',{day:'numeric',month:'short',timeZone:'UTC'})}`,n.price);
+        for(const [name,line] of dayLines)if(!want.has(name)){api.series.removePriceLine(line);dayLines.delete(name);}
+        for(const [name,raw] of want){const options={price:Math.round(raw/spec.minMove)*spec.minMove,color:name==='Prev POC'?api.colors.poc:api.colors.muted,lineWidth:1 as const,lineStyle:LineStyle.Dotted,axisLabelVisible:false,title:name},line=dayLines.get(name);if(line)line.applyOptions(options);else dayLines.set(name,api.series.createPriceLine(options));}
+        note.dataset['days']=String(want.size);
+      }catch{ /* optional lines: the profile itself still works */ }
+    };
+    void updateDays();
+    const dayTimer=setInterval(()=>{void updateDays();},60000);
     const schedule=()=>{dirty=true;clearTimeout(timer);timer=setTimeout(()=>{timer=undefined;recalculate();},200);};
     const down=()=>{dragging=true;clearTimeout(timer);};
     const up=()=>{if(!dragging)return;dragging=false;schedule();};
@@ -119,7 +139,7 @@ ${primitive.split?`Delta: ${(row.buy-row.sell).toLocaleString('en-US',{maximumFr
     host.addEventListener('mousemove',hover);host.addEventListener('mouseleave',leave);
     api.chart.timeScale().subscribeVisibleLogicalRangeChange(schedule);
     const observer=new ResizeObserver(schedule);observer.observe(host);
-    if(!demo&&!recorded)void loadProfile(source,symbol).then(schedule);
+    if(!demo&&!recorded)void loadProfile(source,symbol).then(()=>{schedule();void updateDays();});
     const unsubscribeTail=recorded?subscribeTail(t=>{if(disposed||api.disposed||!liveOpen||t.time<cutoff||t.time<fromTime)return;primitive.total+=applyProfileDelta(primitive.rows,{time:t.time,price:t.price,volume:t.size,buy:t.buy},fromTime,Infinity);note.dataset['total']=String(primitive.total);if(!primitive.paused)primitive.refresh();},symbol):()=>{};
     const tailRefresh=recorded?setInterval(()=>{if(liveOpen&&!dragging&&!timer)recalculate();void updateNaked();},10000):undefined;
     void updateNaked();
@@ -129,7 +149,7 @@ ${primitive.split?`Delta: ${(row.buy-row.sell).toLocaleString('en-US',{maximumFr
     const initial=setInterval(()=>{if(dirty&&!dragging&&!timer)recalculate();},500);
     const retry=setInterval(()=>{if(!demo&&!recorded)void loadProfile(source,symbol).then(()=>{if(!primitive.total)schedule();});},60000);
     schedule();
-    return()=>{disposed=true;unsubscribe();unsubscribeTail();clearInterval(tailRefresh);clearNaked();clearTimeout(timer);clearInterval(initial);clearInterval(retry);observer.disconnect();host.removeEventListener('pointerdown',down);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',up);host.removeEventListener('pointermove',move);host.removeEventListener('wheel',schedule);host.removeEventListener('mousemove',hover);host.removeEventListener('mouseleave',leave);api.probes.delete(primitive);api.probes.delete(nativeProbe);if(!api.disposed){api.chart.timeScale().unsubscribeVisibleLogicalRangeChange(schedule);api.series.detachPrimitive(primitive);for(const line of lines.values())api.series.removePriceLine(line);}};
+    return()=>{disposed=true;unsubscribe();unsubscribeTail();clearInterval(tailRefresh);clearNaked();clearInterval(dayTimer);if(!api.disposed)for(const l of dayLines.values())api.series.removePriceLine(l);clearTimeout(timer);clearInterval(initial);clearInterval(retry);observer.disconnect();host.removeEventListener('pointerdown',down);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',up);host.removeEventListener('pointermove',move);host.removeEventListener('wheel',schedule);host.removeEventListener('mousemove',hover);host.removeEventListener('mouseleave',leave);api.probes.delete(primitive);api.probes.delete(nativeProbe);if(!api.disposed){api.chart.timeScale().unsubscribeVisibleLogicalRangeChange(schedule);api.series.detachPrimitive(primitive);for(const line of lines.values())api.series.removePriceLine(line);}};
   },[source,symbol,spec.precision,spec.minMove,mobile,chartRef,hostRef,settings,minutes,theme,revision,recordedPair]);
   return <><div ref={noteRef} data-testid="volume-profile" aria-label="Volume Profile histogram with POC VAH and VAL" className="pointer-events-none absolute bottom-14 left-3 z-[3] max-w-[70%] text-xs text-t-muted"/><div ref={tooltipRef} hidden role="tooltip" data-testid="volume-profile-tooltip" className="pointer-events-none absolute bottom-16 left-3 z-20 max-w-[calc(100%-80px)] whitespace-pre-line rounded border border-t-border bg-t-panel/95 p-2 text-xs text-t-text"/></>;
 }

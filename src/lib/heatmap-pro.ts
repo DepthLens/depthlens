@@ -2,17 +2,18 @@
 // lower-panel series (volume, CVD, imbalance) and saved settings. No sockets, no React.
 import { HEAT_PALETTE_IDS, percentile, type Column, type HeatPaletteId } from './heatmap-data';
 import { HEAT_CANDLE_SECS } from './heatmap-candles';
+import { REST_TIMES } from './heatmap-rest';
 
 export type ProSettings = {
   palette: HeatPaletteId; contrast: number; candles: boolean; candleSec: number;
-  lowCut: number; highCut: number; autoFit: boolean;
+  lowCut: number; highCut: number; minRow: number; restSec: number; autoFit: boolean;
   ladder: boolean; svp: boolean; tape: boolean; tapeMin: number; tapeBig: number;
   volume: boolean; cvd: boolean; imbalance: boolean; panelH: number; cvdSession: boolean; imbPct: number;
   pulled: boolean; iceberg: boolean; absorption: boolean; bubbleText: number;
 };
 export const DEFAULT_PRO: ProSettings = {
   palette: 'bookmap', contrast: 1, candles: false, candleSec: 0,
-  lowCut: 5, highCut: 99.5, autoFit: true,
+  lowCut: 5, highCut: 99.5, minRow: 0, restSec: 0, autoFit: true,
   ladder: true, svp: true, tape: false, tapeMin: 0, tapeBig: 100000,
   volume: true, cvd: true, imbalance: true, panelH: 150, cvdSession: true, imbPct: 0.1,
   pulled: true, iceberg: true, absorption: true, bubbleText: 250000,
@@ -32,6 +33,8 @@ export function restoreProSettings(raw: string | null): ProSettings {
     }
     if (!HEAT_PALETTE_IDS.includes(out.palette)) out.palette = DEFAULT_PRO.palette;
     if (!(HEAT_CANDLE_SECS as readonly number[]).includes(out.candleSec)) out.candleSec = DEFAULT_PRO.candleSec;
+    if (!(REST_TIMES as readonly number[]).includes(out.restSec)) out.restSec = DEFAULT_PRO.restSec;
+    out.minRow = Math.max(0, out.minRow);
     out.contrast = clamp(out.contrast, 0.2, 3);
     out.lowCut = clamp(out.lowCut, 0, 50); out.highCut = clamp(out.highCut, 80, 99.9);
     out.panelH = clamp(out.panelH, 60, 400); out.imbPct = clamp(out.imbPct, 0.05, 0.5);

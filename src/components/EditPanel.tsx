@@ -10,6 +10,7 @@ import { FlowRadarSettingsForm, RADAR_SYNC_EVENT, loadRadarState, readRadarState
 import { DOM_DEFAULT, DOM_KEY, restoreDomSettings, type DomSettings } from '@/lib/dom-ladder';
 import { resetToDefault } from '@/lib/edit-panel';
 import { HEAT_PALETTE_IDS, HEAT_PALETTE_NAME, colorFor, type HeatPaletteId } from '@/lib/heatmap-data';
+import { REST_TIMES } from '@/lib/heatmap-rest';
 import { HEAT_CANDLE_SECS, candleLabel } from '@/lib/heatmap-candles';
 import { WALL_FADES, WALL_INFO, WALL_MIN_TIMES, WALL_PERCENTILES, wallAge } from '@/lib/heatmap-walls';
 
@@ -55,6 +56,10 @@ export function HeatmapEditSection({ mobile }: { mobile: boolean }) {
     <label className={row}><span>Contrast <span className="tabular-nums text-t-text">{h.intensity.toFixed(1)}</span></span><input type="range" min={0.2} max={3} step={0.1} value={h.intensity} onChange={e => h.setIntensity(Number(e.target.value))} aria-label="Contrast" className="w-36 accent-current" /></label>
     <label className={row}><span>Hide smallest <span className="tabular-nums text-t-text">{h.pro.lowCut}%</span></span><input type="range" min={0} max={50} step={1} value={h.pro.lowCut} onChange={e => h.updatePro({ lowCut: Number(e.target.value) })} aria-label="Lower cut-off" className="w-36 accent-current" /></label>
     <label className={row}><span>Full colour from top <span className="tabular-nums text-t-text">{(100 - h.pro.highCut).toFixed(1)}%</span></span><input type="range" min={0.1} max={20} step={0.1} value={Number((100 - h.pro.highCut).toFixed(1))} onChange={e => h.updatePro({ highCut: Number((100 - Number(e.target.value)).toFixed(1)) })} aria-label="Upper cut-off" className="w-36 accent-current" /></label>
+    <div className={head}>Order filter</div>
+    <label className={row}>Hide rows under (USDT)<input type="number" min={0} step={50000} value={h.pro.minRow} onChange={e => h.updatePro({ minRow: Math.max(0, Number(e.target.value) || 0) })} aria-label="Hide rows under" className={input} /></label>
+    <div className={row}>Hide orders gone within{pick<number>('Hide orders gone within', REST_TIMES, h.pro.restSec, v => h.updatePro({ restSec: v }), v => v ? `${v}s` : 'Off')}</div>
+    {h.pro.restSec > 0 && <p className="text-t-muted">A new order appears after {h.pro.restSec} seconds, drawn from its start. The book on the side still shows everything.</p>}
     <div className={head}>Candles</div>
     <label className={row}>Candles on the heatmap<Switch aria-label="Toggle candles on the heatmap" checked={h.pro.candles} onCheckedChange={v => h.updatePro({ candles: v })} className={sw} /></label>
     {h.pro.candles && <div className={row}>Candle time{pick<number>('Candle time', HEAT_CANDLE_SECS, h.pro.candleSec, v => h.updatePro({ candleSec: v }), candleLabel)}</div>}

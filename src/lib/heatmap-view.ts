@@ -34,7 +34,7 @@ export function colorLut(palette: HeatPaletteId = 'classic'): Uint8Array {
 
 // Write one column's pixels into an RGBA buffer `width` pixels wide at column x (same rules as before:
 // grouped rows from the top bucket down, price-only transparent, gaps dim, tiny sizes transparent).
-export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col: Column, rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, palette: HeatPaletteId = 'classic') {
+export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col: Column, rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, palette: HeatPaletteId = 'classic', least = 0) {
   const table = colorLut(palette), data = col.data, n = data.length;
   for (let r = 0; r < rows; r++) {
     let value = 0;
@@ -42,13 +42,13 @@ export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col:
     for (let k = 0; k < g; k++) { const i = rowTop - k - col.origin; if (i >= 0 && i < n) value += data[i] ?? 0; }
     const li = Math.round(scalePos(value, lo, hi, contrast) * (LUT_SIZE - 1)) * 3, o = (r * width + x) * 4;
     px[o] = table[li] ?? 0; px[o + 1] = table[li + 1] ?? 0; px[o + 2] = table[li + 2] ?? 0;
-    px[o + 3] = col.priceOnly ? 0 : col.gap ? 70 : value > lo * .25 ? 255 : 0;
+    px[o + 3] = col.priceOnly ? 0 : col.gap ? 70 : value > lo * .25 && value >= least ? 255 : 0;
   }
 }
 
 type Ctx2D = Pick<CanvasRenderingContext2D, 'createImageData' | 'putImageData'>;
 // Paint many slots with one ImageData per contiguous run of slots (one blit per run, not per column).
-export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, palette: HeatPaletteId = 'classic'): number {
+export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, palette: HeatPaletteId = 'classic', least = 0): number {
   if (!todo.length || rows <= 0) return 0;
   todo.sort((a, b) => a.slot - b.slot);
   let runs = 0;
@@ -56,7 +56,7 @@ export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], ro
     let j = i + 1;
     while (j < todo.length && todo[j]!.slot === todo[j - 1]!.slot + 1) j++;
     const width = j - i, img = ctx.createImageData(width, rows);
-    for (let k = i; k < j; k++) fillColumn(img.data, width, k - i, todo[k]!.col, rows, topIdx, g, lo, hi, contrast, palette);
+    for (let k = i; k < j; k++) fillColumn(img.data, width, k - i, todo[k]!.col, rows, topIdx, g, lo, hi, contrast, palette, least);
     ctx.putImageData(img, todo[i]!.slot, 0);
     runs++; i = j;
   }

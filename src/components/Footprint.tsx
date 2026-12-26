@@ -1,12 +1,12 @@
 import { useRecordedSymbol } from '@/hooks/use-recorded-symbol';
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import type { CandlestickSeriesOptions } from 'lightweight-charts';
-import { clusterRowTicks, FOOTPRINT_FIT_SPACING, buildCandle, formatVolume, since, type FootprintSettings } from '@/lib/footprint-data';
+import { clusterRowTicks, footprintFit, buildCandle, formatVolume, rowSide, since, type FootprintSettings } from '@/lib/footprint-data';
 import { shouldFitFootprint } from '@/lib/tool-layout';
 import { toolDemoEnabled, demoFootprint } from '@/lib/tool-demo';
 import { backfillFootprint, binanceFootprintFeed, footprintLiveExchange, footprintStore, footprintTail } from '@/lib/footprint-store';
 import { baseTicks, effectiveGroup, ensurePages, ensureRecordingStart, pagesFor, recordedCandle, recordedError, recordingStartMs } from '@/lib/footprint-recorded';
-import { FootprintPrimitive, type FootprintBar } from '@/lib/footprint-overlay';
+import { FootprintPrimitive, tableHeight, type FootprintBar } from '@/lib/footprint-overlay';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
 import type { TradeSource } from '@/lib/live-price';
 import type { ProfileChart } from '@/components/VolumeProfile';
@@ -23,9 +23,9 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
   useEffect(() => {
     const api = chartRef.current; if (!api || api.disposed || !shouldFitFootprint(fitRef.current,true,minutes)) return;
     fitRef.current={enabled:true,minutes};
-    api.chart.timeScale().applyOptions({ barSpacing: FOOTPRINT_FIT_SPACING, rightOffset: 2 });
+    api.chart.timeScale().applyOptions(footprintFit(mobile));
     api.chart.timeScale().scrollToRealTime();
-  }, [chartRef, source, symbol, minutes, revision]);
+  }, [chartRef, source, symbol, minutes, revision, mobile]);
   // Recorded BTCUSDT candles are Binance: keep the forming candle on Binance trades even when Auto picked Bybit.
   useEffect(() => {
     if (source === 'binance' || !recordedPair || toolDemoEnabled()) return;
@@ -35,7 +35,7 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
   useEffect(() => {
     const api = chartRef.current, host = hostRef.current, note = noteRef.current, hint = hintRef.current, tip = tipRef.current;
     if (!api || !host || !note || !hint || !tip) return;
-    const primitive = new FootprintPrimitive(api, settings, { ...api.colors, clusterText: chartColor(host, '--fp-text'), clusterOutline: chartColor(host, '--fp-outline'), textShadow:chartColor(host,'--flow-shadow') }, mobile);
+    const primitive = new FootprintPrimitive(api, settings, { ...api.colors, clusterText: chartColor(host, '--fp-text'), clusterOutline: chartColor(host, '--fp-outline'), textShadow:chartColor(host,'--flow-shadow'), panel: chartColor(host, '--t-bg'), ink: chartColor(host, '--t-text') }, mobile);
     api.series.attachPrimitive(primitive); api.probes.add(primitive);
     const opts = api.series.options() as CandlestickSeriesOptions;
     const original = Object.fromEntries(STYLE_KEYS.map(k => [k, opts[k]])) as Partial<CandlestickSeriesOptions>;
@@ -43,6 +43,18 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
     const outline = (on: boolean) => {
       if (on === outlined || api.disposed) return; outlined = on;
       api.series.applyOptions(on ? { upColor: 'rgba(0,0,0,0)', downColor: 'rgba(0,0,0,0)', borderVisible: false, wickVisible: false } : original);
+    };
+    const rule = { mode: settings.imbMode, minShare: settings.minShare };
+    // Room for the statistics table, so it never covers the candles; the chart's own margins come back afterwards.
+    const margins = api.series.priceScale().options().scaleMargins;
+    let room = 0, roomH = 0;
+    const makeRoom = (h: number) => {
+      const px = primitive.tableOn() ? tableHeight(mobile) : 0;
+      if ((px === room && (!px || h === roomH)) || api.disposed) return; room = px; roomH = h;
+      api.series.priceScale().applyOptions({ scaleMargins: px ? { top: margins.top, bottom: Math.min(.4, (px + 14) / Math.max(1, h)) } : margins });
+      note.style.bottom = px ? `${px + (mobile ? 88 : 34)}px` : '';
+      // Lifts the zoom buttons above the table (read by the chart dock).
+      if (px) host.parentElement?.style.setProperty('--fp-h', `${px}px`); else host.parentElement?.style.removeProperty('--fp-h');
     };
     let disposed = false, dragging = false, timer: ReturnType<typeof setTimeout> | undefined;
     const recalculate = () => {
@@ -55,7 +67,7 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
       if (!range || !data.length || top === null || bottom === null || top <= bottom) return;
       const count = range.to - range.from;
       const tooMany = count > MAX_FOOTPRINT_CANDLES;
-      hint.hidden = !tooMany; primitive.hidden = tooMany; outline(true);
+      hint.hidden = !tooMany; primitive.hidden = tooMany; outline(true); makeRoom(h);
       const lo = Math.max(0, Math.floor(range.from) - 1), hi = Math.min(data.length - 1, Math.ceil(range.to) + 1);
       const pxPerPrice = h / (top - bottom);
       if (settings.grouping === 'Auto') autoGroupRef.current = clusterRowTicks(spec.minMove, pxPerPrice, autoGroupRef.current);
@@ -71,12 +83,12 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
         const time = Number(d.time);
         let fp = null as FootprintBar['fp'] | null;
         if (recorded) {
-          const r = recordedCandle({ symbol, start: time * 1000, minutes, tick: spec.minMove, group, ratio: settings.ratio, unit: settings.unit, recStart, tail });
+          const r = recordedCandle({ symbol, start: time * 1000, minutes, tick: spec.minMove, group, ratio: settings.ratio, unit: settings.unit, recStart, tail, rule });
           if (r.kind === 'ok') fp = r.candle;
           else if (r.kind === 'loading') { loading++; fp = { start: time * 1000, rows: [], bid: 0, ask: 0, poc: null, peak: 0, coverage: 'none' }; }
-          else { before++; fp = { ...buildCandle(store, time * 1000, minutes, group, settings.ratio, settings.unit), note: 'not-recorded' }; }
+          else { before++; fp = { ...buildCandle(store, time * 1000, minutes, group, settings.ratio, settings.unit, rule), note: 'not-recorded' }; }
         }
-        bars.push({ time, open: d.open, close: d.close, high: d.high, low: d.low, fp: fp ?? buildCandle(store, time * 1000, minutes, group, settings.ratio, settings.unit) });
+        bars.push({ time, open: d.open, close: d.close, high: d.high, low: d.low, fp: fp ?? buildCandle(store, time * 1000, minutes, group, settings.ratio, settings.unit, rule) });
       }
       primitive.bars = bars;
       if (recorded && recStart !== null) {
@@ -101,9 +113,10 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
       const box = host.getBoundingClientRect(), hit = primitive.at(e.clientX - box.left, e.clientY - box.top);
       if (!hit) { tip.hidden = true; return; }
       const f = (v: number) => v.toLocaleString('en-US', { maximumFractionDigits: 4 });
+      const side = hit.row && settings.imbalance ? rowSide(hit.row) : null;
       tip.hidden = false;
       tip.textContent = hit.row
-        ? `${formatPrice(hit.row.low, spec)} – ${formatPrice(hit.row.high, spec)}\nBid: ${f(hit.row.bid)} · Ask: ${f(hit.row.ask)}\nDelta: ${f(hit.row.ask - hit.row.bid)} · Total: ${f(hit.row.bid + hit.row.ask)}`
+        ? `${formatPrice(hit.row.low, spec)} – ${formatPrice(hit.row.high, spec)}\nBid: ${f(hit.row.bid)} · Ask: ${f(hit.row.ask)}\nDelta: ${f(hit.row.ask - hit.row.bid)} · Total: ${f(hit.row.bid + hit.row.ask)}${side ? `\n${side === 'ask' ? 'Buy' : 'Sell'} imbalance · at least ${+(settings.ratio / 100).toFixed(2)}x the ${settings.imbMode === 'row' ? 'other side of this row' : side === 'ask' ? 'sells one row below' : 'buys one row above'}` : ''}`
         : `Candle totals${hit.bar.fp.coverage === 'partial' ? ' (partial data)' : ''}\nDelta: ${formatVolume(hit.bar.fp.ask - hit.bar.fp.bid)} · Volume: ${formatVolume(hit.bar.fp.ask + hit.bar.fp.bid)}`;
     };
     const leave = () => { tip.hidden = true; };
@@ -125,15 +138,16 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
     const initialBackfill = setTimeout(backfill, 600);
     recalculate();
     return () => {
+      host.parentElement?.style.removeProperty('--fp-h');
       disposed = true; abort.abort(); clearTimeout(initialBackfill); clearTimeout(timer); clearInterval(refresh); clearInterval(filler); observer.disconnect();
       host.removeEventListener('pointerdown', down); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
       host.removeEventListener('wheel', schedule); host.removeEventListener('mousemove', hover); host.removeEventListener('mouseleave', leave);
       api.probes.delete(primitive);
-      if (!api.disposed) { api.chart.timeScale().unsubscribeVisibleLogicalRangeChange(schedule); api.series.detachPrimitive(primitive); outline(false); }
+      if (!api.disposed) { api.chart.timeScale().unsubscribeVisibleLogicalRangeChange(schedule); api.series.detachPrimitive(primitive); outline(false); if (room) api.series.priceScale().applyOptions({ scaleMargins: margins }); }
     };
   }, [source, symbol, spec.minMove, mobile, chartRef, hostRef, settings, minutes, revision, recordedPair]);
   return <>
-    <div ref={noteRef} data-testid="footprint" className={`pointer-events-none absolute left-3 z-[3] text-xs text-t-muted ${mobile ? 'bottom-24' : 'bottom-20'}`}/>
+    <div ref={noteRef} data-testid="footprint" className={`pointer-events-none absolute left-3 z-[3] rounded bg-t-bg/80 px-1 text-xs text-t-muted ${mobile ? 'bottom-24' : 'bottom-20'}`}/>
     <div ref={hintRef} hidden data-testid="footprint-hint" className="pointer-events-none absolute left-1/2 top-12 z-[3] -translate-x-1/2 rounded border border-t-border bg-t-panel/90 px-2 py-1 text-xs text-t-text">Zoom in or Fit footprint</div>
     <div ref={tipRef} hidden role="tooltip" data-testid="footprint-tooltip" className="pointer-events-none absolute left-3 top-12 z-20 whitespace-pre-line rounded border border-t-border bg-t-panel/95 p-2 text-xs text-t-text"/>
   </>;

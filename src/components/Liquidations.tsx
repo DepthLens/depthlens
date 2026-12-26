@@ -1,7 +1,7 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import { HistogramSeries, LineStyle, type UTCTimestamp } from 'lightweight-charts';
 import type { ProfileChart } from './VolumeProfile';
-import { bucketLiq, formatLiq, liqThreshold, mergeLiq, type LiqBar, type LiqSettings } from '@/lib/liquidation-data';
+import { bucketLiq, formatLiq, liqCoverage, liqThreshold, mergeLiq, type LiqBar, type LiqSettings } from '@/lib/liquidation-data';
 import { liqStore, liquidationFeed } from '@/lib/liquidation-store';
 import { LiquidationPrimitive } from '@/lib/liquidation-overlay';
 import { checkPaneAlignment, paneLabels } from '@/lib/cvd-pane';
@@ -53,7 +53,7 @@ export function Liquidations({ chartRef, hostRef, source, symbol, minutes, spec,
       primitive.bubbles = settings.bubbles ? mergeLiq(events.filter(e => e.time >= from), spec.minMove).filter(b => b.notional >= threshold) : [];
       primitive.refresh(); showLegend(); position();
       const since = demo ? bars[0]?.time : store.since;
-      note.textContent = `${demo ? 'DEMO DATA · ' : ''}${store.unavailable && source === 'bybit' && !demo ? 'Bybit liquidations unavailable' : `Liquidations since ${since ? new Date(since).toISOString().slice(11, 16) : '—'}`}${source === 'binance' ? ' · Binance: largest per second' : ''}`;
+      note.textContent = `${demo ? 'DEMO DATA · ' : ''}${store.unavailable && source === 'bybit' && !demo ? 'Bybit liquidations unavailable' : `Liquidations since ${since ? new Date(since).toLocaleString('en-GB', { ...(new Date(since).toDateString() === new Date().toDateString() ? {} : { day: 'numeric' as const, month: 'short' as const }), hour: '2-digit', minute: '2-digit' }) : '—'}`}${liqCoverage(source)}`;
       host.dataset['liqRows'] = String(rows.length); host.dataset['liqBubbles'] = String(primitive.bubbles.length);
     };
     const crosshair: Parameters<typeof chart.subscribeCrosshairMove>[0] = e => { hover = e.time === undefined ? null : Number(e.time) * 1000; showLegend(); };

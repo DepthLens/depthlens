@@ -2,7 +2,7 @@
 // trades (read-only ob_footprint). Pages are fixed UTC time spans so scrolling reuses the same cache keys;
 // closed pages stay in a small LRU, the open page refreshes every 20 s, and failures are never cached.
 // Live trades are added only at/after the newest recorded second, so recorded and live never overlap.
-import { finishCandle, type Cell, type FootprintCandle } from './footprint-data';
+import { finishCandle, type Cell, type FootprintCandle, type ImbalanceRule } from './footprint-data';
 
 import { isRecordedSymbol, recorderRead, recorderSession } from './recorder-api';
 export const isRecordedFootprint = isRecordedSymbol;
@@ -116,7 +116,7 @@ export async function ensureRecordingStart(symbol: string): Promise<number | nul
 
 export type TailTrade = { time: number; price: number; size: number; sell: boolean };
 export type RecordedCandleResult = { kind: 'before' } | { kind: 'loading' } | { kind: 'ok'; candle: FootprintCandle };
-type BuildArgs = { symbol?: string; start: number; minutes: number; tick: number; group: number; ratio: number; unit: 'coin' | 'USDT'; recStart: number | null; tail: { start: number | null; trades: readonly TailTrade[] }; now?: number };
+type BuildArgs = { symbol?: string; start: number; minutes: number; tick: number; group: number; ratio: number; unit: 'coin' | 'USDT'; recStart: number | null; tail: { start: number | null; trades: readonly TailTrade[] }; now?: number; rule?: ImbalanceRule };
 
 /** Newest recorded second among loaded open pages (else any page); live trades fill from here on. */
 export function liveCutoff(binTicks: number, now = Date.now(), symbol = ''): number | null {
@@ -134,7 +134,7 @@ export function recordedCandle(a: BuildArgs): RecordedCandleResult {
   if (a.recStart === null || end <= a.recStart) return { kind: 'before' };
   const group = effectiveGroup(a.group, bin), cutoff = liveCutoff(bin, now, symbol);
   const closed = cutoff !== null && end <= cutoff;
-  const ck = `${symbol}|${a.tick}|${a.start}|${a.minutes}|${group}|${a.ratio}|${a.unit}`;
+  const ck = `${symbol}|${a.tick}|${a.start}|${a.minutes}|${group}|${a.ratio}|${a.unit}|${a.rule?.mode ?? ''}|${a.rule?.minShare ?? ''}`;
   if (closed) { const hit = candleCache.get(ck); if (hit) { candleCache.delete(ck); candleCache.set(ck, hit); return { kind: 'ok', candle: hit.candle }; } }
   const from = Math.max(a.start, a.recStart), upto = Math.min(end, now);
   const merged = new Map<number, Cell>();
@@ -162,7 +162,7 @@ export function recordedCandle(a: BuildArgs): RecordedCandleResult {
     }
   }
   const cov: FootprintCandle['coverage'] = merged.size === 0 ? 'none' : a.recStart <= a.start && liveCovered ? 'full' : 'partial';
-  const candle = finishCandle(merged, a.tick * group, a.start, a.ratio, cov);
+  const candle = finishCandle(merged, a.tick * group, a.start, a.ratio, cov, a.rule);
   if (closed) {
     candleCache.set(ck, { version, candle });
     while (candleCache.size > 1500) { const k = candleCache.keys().next().value; if (k === undefined) break; candleCache.delete(k); }

@@ -15,5 +15,5 @@ export function LiquidationSettingsPanel({ settings: s, onChange, onClose, mobil
       <label htmlFor="liq-unit">Unit</label><select id="liq-unit" className={input} value={s.unit} onChange={e => onChange({ ...s, unit: e.target.value as LiqSettings['unit'] })}><option>USDT</option><option value="coin">Coin</option></select>
       <label htmlFor="liq-side">Side</label><select id="liq-side" className={input} value={s.side} onChange={e => onChange({ ...s, side: e.target.value as LiqSettings['side'] })}>{['Both', 'Long', 'Short'].map(v => <option key={v}>{v}</option>)}</select>
       <Button variant="ghost" className="col-span-2 border border-t-border" onClick={() => onChange({ ...s, height: null })}>Reset pane height</Button>
-    </div><p className="mt-3 text-xs text-t-muted">Liquidations on {source} only</p></section></div>;
+    </div><p className="mt-3 text-xs text-t-muted">Liquidations on {source} only. {source === 'binance' ? 'Binance publishes only the largest one in each second, so read the bars as a sample.' : 'Bybit publishes all of them. The price is where the position would be worth zero, not where it was closed.'} No history before you opened the tool.</p></section></div>;
 }

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { Settings, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
-import { GROUPS, buildCandle, since, type FootprintSettings } from '@/lib/footprint-data';
+import { GROUPS, MIN_SHARES, buildCandle, since, type FootprintSettings } from '@/lib/footprint-data';
 import { footprintLiveExchange, footprintTail, peekFootprint } from '@/lib/footprint-store';
 import { baseTicks, ensurePages, pagesFor, recordedCandle, recordingStartMs } from '@/lib/footprint-recorded';
 import type { TradeSource } from '@/lib/live-price';
@@ -21,7 +21,7 @@ export function FootprintSettingsPanel({ settings, onChange, onClose, mobile, th
     const group = Math.max(1, Math.round(rowSize / tick));
     const recStart = recordingStartMs(symbol), useRec = recordedPair && recStart !== null && start >= recStart;
     const rec = async () => {
-      const args = { symbol, start, minutes, tick, group, ratio: settings.ratio, unit: 'coin' as const, recStart, tail: footprintTail(footprintLiveExchange(source, symbol), symbol) };
+      const args = { symbol, start, minutes, tick, group, ratio: settings.ratio, rule: { mode: settings.imbMode, minShare: settings.minShare }, unit: 'coin' as const, recStart, tail: footprintTail(footprintLiveExchange(source, symbol), symbol) };
       let r = recordedCandle(args);
       if (r.kind === 'loading') { await ensurePages(tick, baseTicks(minutes), pagesFor(start, start + ms, baseTicks(minutes)), symbol); r = recordedCandle(args); }
       return r.kind === 'ok' ? r.candle : null;
@@ -54,8 +54,15 @@ export function FootprintSettingsPanel({ settings, onChange, onClose, mobile, th
       <label htmlFor="fp-unit">Volume unit</label><select id="fp-unit" aria-label="Volume unit" className={input} value={settings.unit} onChange={e => onChange({ ...settings, unit: e.target.value === 'coin' ? 'coin' : 'USDT' })}><option value="USDT">USDT</option><option value="coin">coin</option></select>
       <label htmlFor="fp-imb">Imbalance</label><div className="flex h-10 items-center"><Switch id="fp-imb" aria-label="Imbalance" checked={settings.imbalance} onCheckedChange={imbalance => onChange({ ...settings, imbalance })} className={sw}/></div>
       <label htmlFor="fp-ratio">Imbalance ratio {settings.ratio}%</label><input id="fp-ratio" aria-label="Imbalance ratio" type="range" min={150} max={500} step={25} value={settings.ratio} onChange={e => onChange({ ...settings, ratio: Number(e.target.value) })} className="h-10 w-full accent-t-accent"/>
+      {settings.imbalance && <>
+        <label htmlFor="fp-imb-mode">Compare</label><select id="fp-imb-mode" aria-label="Imbalance comparison" title="Diagonal: buys at a price against sells one row below, and sells against buys one row above" className={input} value={settings.imbMode} onChange={e => onChange({ ...settings, imbMode: e.target.value === 'row' ? 'row' : 'diagonal' })}><option value="diagonal">Diagonal</option><option value="row">Same row</option></select>
+        <label htmlFor="fp-min">Ignore small rows</label><select id="fp-min" aria-label="Smallest row for an imbalance" title="Rows below this share of the candle's biggest side are never marked" className={input} value={settings.minShare} onChange={e => onChange({ ...settings, minShare: Number(e.target.value) })}>{MIN_SHARES.map(v => <option key={v} value={v}>{v ? `Under ${v}%` : 'Off'}</option>)}</select>
+        <label htmlFor="fp-zones" title="3 or more touching imbalances, drawn to the right until price trades there again">Stacked zones</label><div className="flex h-10 items-center"><Switch id="fp-zones" aria-label="Stacked imbalance zones" checked={settings.zones} onCheckedChange={zones => onChange({ ...settings, zones })} className={sw}/></div>
+      </>}
+      <label htmlFor="fp-table">Statistics table</label><div className="flex h-10 items-center"><Switch id="fp-table" aria-label="Footprint statistics table" checked={settings.table} onCheckedChange={table => onChange({ ...settings, table })} className={sw}/></div>
       <label htmlFor="fp-totals">Candle totals</label><div className="flex h-10 items-center"><Switch id="fp-totals" aria-label="Candle totals" checked={settings.totals} onCheckedChange={totals => onChange({ ...settings, totals })} className={sw}/></div>
       <label htmlFor="fp-poc">POC</label><div className="flex h-10 items-center"><Switch id="fp-poc" aria-label="Footprint POC" checked={settings.poc} onCheckedChange={poc => onChange({ ...settings, poc })} className={sw}/></div>
+      <label htmlFor="fp-naked" title="Each candle's POC, drawn to the right until price trades there again">Untouched POCs</label><div className="flex h-10 items-center"><Switch id="fp-naked" aria-label="Untouched candle POCs" checked={settings.nakedPoc} onCheckedChange={nakedPoc => onChange({ ...settings, nakedPoc })} className={sw}/></div>
       <label htmlFor="fp-opacity">Opacity {Math.round(settings.opacity * 100)}%</label><input id="fp-opacity" aria-label="Footprint opacity" type="range" min={.1} max={1} step={.05} value={settings.opacity} onChange={e => onChange({ ...settings, opacity: Number(e.target.value) })} className="h-10 w-full accent-t-accent"/>
     </div>
     {recordedPair && <p className="mt-4 text-xs text-t-muted" data-testid="footprint-recorded">Source: recorded trades (Binance {symbol}){recordingStartMs(symbol) !== null ? ` from ${new Date(recordingStartMs(symbol) ?? 0).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })} UTC` : ''}; earlier candles use live trades and show "not recorded"</p>}

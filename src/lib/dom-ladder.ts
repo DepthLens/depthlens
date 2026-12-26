@@ -2,8 +2,8 @@
 export const DOM_KEY = 'depthlens.dom.v1';
 export const DOM_GROUPINGS = ['auto', 1, 2, 5, 10, 25, 50, 100] as const;
 export type DomGrouping = (typeof DOM_GROUPINGS)[number];
-export type DomSettings = { grouping: DomGrouping; rows: 15 | 25 | 40; unit: 'usdt' | 'coin'; cumulative: boolean; walls: boolean; wallMultiple: number; flash: boolean; width: number };
-export const DOM_DEFAULT: DomSettings = { grouping: 'auto', rows: 25, unit: 'usdt', cumulative: false, walls: true, wallMultiple: 3, flash: true, width: 280 };
+export type DomSettings = { grouping: DomGrouping; rows: 15 | 25 | 40; unit: 'usdt' | 'coin'; cumulative: boolean; walls: boolean; wallMultiple: number; flash: boolean; flow: boolean; width: number };
+export const DOM_DEFAULT: DomSettings = { grouping: 'auto', rows: 25, unit: 'usdt', cumulative: false, walls: true, wallMultiple: 3, flash: true, flow: true, width: 280 };
 export const clampWidth = (w: number) => Math.min(420, Math.max(220, Math.round(w)));
 export function restoreDomSettings(raw: string | null): DomSettings {
   try {
@@ -12,7 +12,7 @@ export function restoreDomSettings(raw: string | null): DomSettings {
       grouping: DOM_GROUPINGS.includes(d.grouping) ? d.grouping : 'auto',
       rows: [15, 25, 40].includes(d.rows) ? d.rows : 25,
       unit: d.unit === 'coin' ? 'coin' : 'usdt',
-      cumulative: d.cumulative === true, walls: d.walls !== false, flash: d.flash !== false,
+      cumulative: d.cumulative === true, walls: d.walls !== false, flash: d.flash !== false, flow: d.flow !== false,
       wallMultiple: Number.isFinite(d.wallMultiple) ? Math.min(10, Math.max(2, d.wallMultiple)) : 3,
       width: Number.isFinite(d.width) ? clampWidth(d.width) : 280,
     };
@@ -65,4 +65,35 @@ export function demoBook(price: number, tick: number) {
     asks.set(Math.round((price + step * (i + .5)) / tick) * tick, s * (i % 19 === 5 ? 8 : 1));
   }
   return { bids, asks };
+}
+
+// ---- Traded and added / pulled per row ----
+export const DOM_TRADED_MS = 60000, DOM_CHANGE_MS = 10000;
+export type DomFill = { time: number; price: number; size: number; side: 'Buy' | 'Sell' };
+export type RowSizes = { time: number; coin: Map<string, number> };
+export const rowKey = (bid: boolean, index: number) => `${bid ? 'b' : 'a'}${index}`;
+/** Coins traded per ladder row since `from`: buys lift the ask rows, sells hit the bid rows. */
+export function tradedRows(fills: readonly DomFill[], row: number, from: number): Map<string, number> {
+  const out = new Map<string, number>();
+  for (let i = fills.length - 1; i >= 0; i--) {
+    const f = fills[i]!; if (f.time < from) break;
+    const bid = f.side === 'Sell', k = rowKey(bid, rowIndex(f.price, row, bid));
+    out.set(k, (out.get(k) ?? 0) + f.size);
+  }
+  return out;
+}
+/** Coins added (+) or pulled (−) by order holders: the change in size, with what was traded away put back.
+ *  Null when the row was not on the ladder at the earlier moment, so nothing can be said about it. */
+export function orderChange(before: number | undefined, now: number, traded: number): number | null {
+  return before === undefined ? null : now - before + traded;
+}
+/** Demo-only trades and earlier book for the two extra numbers. */
+export function demoDomFlow(L: Ladder, now: number): { fills: DomFill[]; before: RowSizes } {
+  const fills: DomFill[] = [], coin = new Map<string, number>();
+  for (let i = 0; i < L.asks.length; i++) for (const bid of [true, false]) {
+    const index = bid ? L.bidStart - i : L.askStart + i, size = (bid ? L.bidCoin : L.askCoin)[i] ?? 0, wave = ((i * 29 + (bid ? 5 : 0)) % 13) / 13;
+    if (i < 7) fills.push({ time: now - 2000 - i * 100, price: index * L.row, size: size * (.9 - i * .11) * (.4 + wave), side: bid ? 'Sell' : 'Buy' });
+    coin.set(rowKey(bid, index), size * (wave > .7 ? 1.6 : wave < .25 ? .55 : 1.02));
+  }
+  return { fills: fills.sort((a, b) => a.time - b.time), before: { time: now - DOM_CHANGE_MS, coin } };
 }

@@ -66,7 +66,7 @@ export class MarkerEngine {
           const rest = cell(c, i), old = cols[from] && usable(cols[from]) ? cell(cols[from]!, i) : 0;
           if (rest > 0 && old > 0 && rest >= old * 0.5 && buy + sell > ICE_RATIO * rest) {
             const hidden = buy + sell - rest;
-            this.add({ kind: 'iceberg', time: c.time, price, index: i, side: i < pi ? 'bid' : 'ask', size: buy + sell, hidden, buy, sell, detail: `Iceberg: ${Math.round((buy + sell) / rest * 10) / 10}× the visible size traded in 30s while the order refilled` });
+            this.add({ kind: 'iceberg', time: c.time, price, index: i, side: i < pi ? 'bid' : 'ask', size: buy + sell, hidden, buy, sell, detail: `Possible hidden refill: ${Math.round((buy + sell) / rest * 10) / 10}× the visible size traded in 30s while the order refilled` });
           }
         }
         // Absorption: a top-5% aggressive burst into one price, yet price moves < 2 ticks beyond it.

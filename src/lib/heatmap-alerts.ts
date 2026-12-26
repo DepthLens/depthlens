@@ -3,7 +3,7 @@ export type AlertKind = 'newWall' | 'wallPulled' | 'nearWall' | 'iceberg' | 'abs
 export type AlertSettings = { newWall: boolean; wallPulled: boolean; nearWall: boolean; iceberg: boolean; absorption: boolean; wallSize: number; nearPct: number; browser: boolean };
 export const DEFAULT_ALERTS: AlertSettings = { newWall: false, wallPulled: false, nearWall: false, iceberg: false, absorption: false, wallSize: 5_000_000, nearPct: 0.1, browser: false };
 export const ALERT_DEDUP_MS = 5 * 60000;
-export const ALERT_LABEL: Record<AlertKind, string> = { newWall: 'New wall above size', wallPulled: 'Wall pulled', nearWall: 'Price near a wall', iceberg: 'Iceberg detected', absorption: 'Absorption detected' };
+export const ALERT_LABEL: Record<AlertKind, string> = { newWall: 'New wall above size', wallPulled: 'Wall pulled', nearWall: 'Price near a wall', iceberg: 'Possible iceberg', absorption: 'Absorption detected' };
 export const alertsKey = (userId: string | null) => `depthlens.heatmap.alerts:${userId ?? 'guest'}`;
 export function restoreAlerts(raw: string | null): AlertSettings {
   try { const v = raw ? JSON.parse(raw) as Partial<AlertSettings> : {}; const o = { ...DEFAULT_ALERTS };

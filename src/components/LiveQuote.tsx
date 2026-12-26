@@ -7,6 +7,7 @@ import { orderBook } from '@/lib/order-book';
 import { addProfileTrade } from '@/lib/volume-profile';
 import { addFootprintTrade } from '@/lib/footprint-store';
 import { addWhaleTrade } from '@/lib/whale-store';
+import { addFlowTrade } from '@/lib/taker-orders';
 import { toolDemoEnabled } from '@/lib/tool-demo';
 import { addCvdTrade, addCvdKline } from '@/lib/cvd-store';
 
@@ -52,6 +53,7 @@ export function LiveQuote({ symbol, minutes, spec, bridge, bookEnabled = false, 
       bridge.current.receive?.(tick);
       bridge.current.heat?.(tick);
       if (specRef.current && !toolDemoEnabled()) addWhaleTrade(symbol, tick, specRef.current.minMove);
+      if (!toolDemoEnabled()) addFlowTrade(symbol, tick);
       addCvdTrade(symbol, tick);
       if (profileEnabledRef.current) addProfileTrade(symbol, tick);
       if (specRef.current) addFootprintTrade(symbol, tick, specRef.current.minMove);

@@ -22,3 +22,4 @@
 - CVD exchange history has no total page cap; loadBinanceCvd fetches at most CVD_PAGES_PER_CALL pages per call so viewport-driven paging stays bounded and far zoom-outs fill in over successive calls.
 
 - Funding Rate/Open Interest rules live in browser-safe derivatives-data.ts; DerivativesPanels polls Binance REST (no sockets) and stops on unmount.
+- One taker order rebuilt from its fills, order-size deltas, trade pace and absorption live in browser-safe taker-orders.ts (fed by LiveQuote, no sockets); heatmap order filters (minimum row, minimum rest time) live in heatmap-rest.ts and only change the picture, never the walls, markers or side book.

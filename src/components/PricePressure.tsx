@@ -6,6 +6,7 @@ import { CvdResetPrimitive, checkPaneAlignment } from '@/lib/cvd-pane';
 import type { Bar } from '@/lib/chart-data';
 import { toolDemoEnabled } from '@/lib/tool-demo';
 import { PressureEngine, formatK, formatRatio, formatTooltipTime, subPaneHeights, tabPanes, verdictAt, visibleTabs, type PpPane, type PpRow, type PpSettings, type PpTab, type Verdict } from '@/lib/price-pressure';
+import { absorbed, flowNow, flowSpeed, latestFlow } from '@/lib/taker-orders';
 import { historyFor, loadPressureHistory } from '@/lib/price-pressure-store';
 
 const SUB_A = 'OHLC structural pressure: body, close location, wick rejection and range activity · no trade-side volume';
@@ -28,6 +29,16 @@ class PaneBackground implements IPanePrimitive<Time> {
 type Built = { kind: PpPane; pane: IPaneApi<Time>; series: ISeriesApi<'Candlestick'> | ISeriesApi<'Line'>; marks: CvdResetPrimitive };
 const tfLabel = (m: number) => m % 1440 === 0 ? `${m / 1440}d` : m % 60 === 0 ? `${m / 60}h` : `${m}m`;
 const f = (v: number) => formatK(v, Math.abs(v) < 10 ? 3 : 2);
+
+const usd = (v: number) => v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(v >= 1e5 ? 0 : 1)}K` : v.toFixed(0);
+/** Real trades beside the candle formula: how much is bought and sold per second now, and whether that is a lot for this coin. */
+function TradeSpeed({ symbol }: { symbol: string }) {
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick(n => n + 1), 1000); return () => clearInterval(t); }, []);
+  const store = latestFlow(symbol); if (!store) return null;
+  const now = flowNow(symbol), f = flowSpeed(store, now, 10), a = absorbed(store, now), fast = f.rank !== null && f.rank >= .9;
+  return <span data-testid="pp-trades" className="mobile:order-first" title="Traded value per second over the last 10 seconds, from real trades. Usual = the middle 10-second block of the last hour."><span className="text-t-muted">TRADED/s: </span><span className="text-t-up">buy ${usd(f.buy)}</span> <span className="text-t-down">sell ${usd(f.sell)}</span> <span className={fast ? 'font-semibold text-t-accent' : 'text-t-muted'}>{f.pace === null ? 'usual speed after 10 min' : `${f.pace.toFixed(1)}× usual`}</span>{a && <span className="font-semibold text-t-accent"> · heavy {a === 'Buy' ? 'buying, price not rising' : 'selling, price not falling'}</span>}</span>;
+}
 
 export function PricePressure({ chartRef, hostRef, symbol, minutes, settings, onChange, mobile, revision, cvd, floating = false, showCandles = false }: {
   chartRef: MutableRefObject<ProfileChart | null>; hostRef: MutableRefObject<HTMLDivElement | null>; symbol: string; minutes: number; settings: PpSettings; onChange: (s: PpSettings) => void; mobile: boolean; revision: number; cvd: boolean; floating?: boolean; showCandles?: boolean;
@@ -247,6 +258,7 @@ export function PricePressure({ chartRef, hostRef, symbol, minutes, settings, on
         <span><span className="text-t-muted">CONTROL: </span><span data-pp="control" className={tone}>—</span></span>
         <span><span className="text-t-muted">ATTACK: </span><span data-pp="attack" className={tone}>—</span></span>
         <span><span className="text-t-muted">SIGNAL: </span><span data-pp="signal" className={tone}>—</span></span>
+        {!toolDemoEnabled() && <TradeSpeed symbol={symbol}/>}
       </div>
       <div role="tablist" aria-label="Price Pressure view" className="terminal-tabs flex gap-1 overflow-x-auto border-t border-t-border px-2 py-1">
         {visibleTabs(mobile).map(t => <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => onChange({ ...settings, tab: t })} className={`shrink-0 rounded px-2.5 py-0.5 text-xs mobile:min-h-9 mobile:px-3 ${tab === t ? 'bg-t-accent text-t-bg' : 'text-t-muted hover:bg-t-border/50 hover:text-t-text'}`}>{t}</button>)}

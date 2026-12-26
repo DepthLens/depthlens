@@ -1,5 +1,5 @@
 // Module-level footprint buffers keyed by source:symbol, persisted to IndexedDB every 10 s.
-import { addLiveTrade, addSegment, addTrade, createStore, isCovered, lastGap, liveCandleExchange, mergeSegments, prune, DAY, type FootprintStore } from './footprint-data';
+import { type MinuteStats, addLiveTrade, addSegment, addTrade, createStore, isCovered, lastGap, liveCandleExchange, mergeSegments, prune, DAY, type FootprintStore } from './footprint-data';
 import { marketStream } from './market-stream';
 import type { LivePrice, TradeSource } from './live-price';
 import { isRecordedFootprint, type TailTrade } from './footprint-recorded';
@@ -7,8 +7,9 @@ import { isRecordedFootprint, type TailTrade } from './footprint-recorded';
 const DB_NAME = 'depthlens-footprint', DB_STORE = 'buffers';
 const stores = new Map<string, FootprintStore>();
 const backfillRuns = new Map<string, { at: number; requests: number }>();
+let runId = 0;
 let pausedUntil = 0, saver: ReturnType<typeof setInterval> | undefined;
-type Saved = { savedAt: number; tick: number; minutes: Map<number, Map<number, { bid: number; ask: number }>>; segments: [number, number][] };
+type Saved = { savedAt: number; tick: number; minutes: Map<number, Map<number, { bid: number; ask: number }>>; segments: [number, number][]; stats?: Map<number, MinuteStats[]> };
 
 function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -17,7 +18,7 @@ function openDb(): Promise<IDBDatabase | null> {
 async function save(key: string, store: FootprintStore) {
   const db = await openDb(); if (!db) return;
   const tx = db.transaction(DB_STORE, 'readwrite');
-  tx.objectStore(DB_STORE).put({ savedAt: Date.now(), tick: store.tick, minutes: store.minutes, segments: store.segments } satisfies Saved, key);
+  tx.objectStore(DB_STORE).put({ savedAt: Date.now(), tick: store.tick, minutes: store.minutes, segments: store.segments, stats: store.stats } satisfies Saved, key);
   tx.oncomplete = tx.onerror = () => db.close();
 }
 async function restore(key: string, store: FootprintStore) {
@@ -33,6 +34,8 @@ async function restore(key: string, store: FootprintStore) {
       if (t) { t.bid += c.bid; t.ask += c.ask; t.bidNotional = (t.bidNotional ?? 0) + (savedCell.bidNotional ?? c.bid * price); t.askNotional = (t.askNotional ?? 0) + (savedCell.askNotional ?? c.ask * price); }
       else target.set(k, { ...c, bidNotional: savedCell.bidNotional ?? c.bid * price, askNotional: savedCell.askNotional ?? c.ask * price });
     }
+    // A minute seen in both sessions keeps both runs; their order in time gives the whole delta path.
+    if (saved.stats instanceof Map) for (const [m, runs] of saved.stats) if (Array.isArray(runs)) store.stats.set(m, [...runs.map(r => ({ ...r, run: -(++runId) })), ...(store.stats.get(m) ?? [])]);
     store.segments = mergeSegments([...saved.segments, ...store.segments]);
     prune(store, Date.now());
   } finally { store.restored = true; store.dirty = true; }
@@ -53,7 +56,7 @@ export function addFootprintTrade(symbol: string, tick: LivePrice, minMove: numb
   // The active feed and the dedicated Binance footprint feed can overlap briefly; aggTrade IDs keep each trade once.
   if (tick.exchange === 'binance' && tick.tradeId !== undefined && isRecordedFootprint(symbol) && markSeen(`binance:${symbol}`, tick.tradeId, tick.time)) return;
   if (isRecordedFootprint(symbol)) liveAt.set(`${tick.exchange}:${symbol}`, Date.now());
-  addLiveTrade(footprintStore(tick.exchange, symbol, minMove), tick.time, tick.price, tick.size, tick.side === 'Sell');
+  addLiveTrade(footprintStore(tick.exchange, symbol, minMove), tick.time, tick.price, tick.size, tick.side === 'Sell', tick.tradeCount ?? 1);
   if (isRecordedFootprint(symbol)) addTail(`${tick.exchange}:${symbol}`, { time: tick.time, price: tick.price, size: tick.size, sell: tick.side === 'Sell' });
 }
 // Raw live trades of the recorded symbol (15 minutes, capped) so the forming candle can start exactly at the
@@ -151,6 +154,7 @@ export async function backfillFootprint(source: TradeSource, symbol: string, tic
   if (!found) return false;
   // Fill the newest part of the gap first so the latest visible candles complete before older ones.
   const gap: [number, number] = source === 'binance' ? [Math.max(found[0], found[1] - 600000), found[1]] : found;
+  const fill = ++runId;
   const get = async (url: string) => {
     run!.requests++;
     const r = await fetch(url, { signal: signal ?? null });
@@ -165,7 +169,7 @@ export async function backfillFootprint(source: TradeSource, symbol: string, tic
         const list = await get(url);
         if (!Array.isArray(list) || !list.length) { reached = gap[1]; break; }
         let done = false;
-        for (const t of list) { const time = Number(t.T); if (time >= gap[1]) { done = true; break; } if (!isCovered(store, time)) addTrade(store, time, Number(t.p), Number(t.q), t.m === true); reached = time; }
+        for (const t of list) { const time = Number(t.T); if (time >= gap[1]) { done = true; break; } if (!isCovered(store, time)) addTrade(store, time, Number(t.p), Number(t.q), t.m === true, Number(t.l) - Number(t.f) + 1 || 1, fill); reached = time; }
         if (done || list.length < 1000) { reached = gap[1]; break; }
         url = `https://fapi.binance.com/fapi/v1/aggTrades?symbol=${symbol}&fromId=${Number(list.at(-1).a) + 1}&limit=1000`;
       }
@@ -175,7 +179,7 @@ export async function backfillFootprint(source: TradeSource, symbol: string, tic
       const list: any[] = body?.result?.list ?? [];
       if (!list.length) return false;
       let oldest = Infinity;
-      for (const t of list) { const time = Number(t.time); oldest = Math.min(oldest, time); if (time >= gap[0] && time < gap[1] && !isCovered(store, time)) addTrade(store, time, Number(t.price), Number(t.size), t.side === 'Sell'); }
+      for (const t of [...list].reverse()) { const time = Number(t.time); oldest = Math.min(oldest, time); if (time >= gap[0] && time < gap[1] && !isCovered(store, time)) addTrade(store, time, Number(t.price), Number(t.size), t.side === 'Sell'); }
       addSegment(store, Math.max(gap[0], oldest), gap[1]);
     }
     return true;

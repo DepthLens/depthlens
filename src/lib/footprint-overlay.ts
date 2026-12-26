@@ -1,10 +1,16 @@
 import type { ISeriesPrimitive, IPrimitivePaneView, Time } from 'lightweight-charts';
 import type { OverlayChart, OverlayProbe, OverlaySample, Palette } from './chart-overlays';
-import { deltaStrength, footprintZoomMode, formatVolume, rowImbalance, type FootprintCandle, type FootprintSettings } from './footprint-data';
+import { STACK_MIN, STAT_ROWS, deltaStrength, footprintZoomMode, formatVolume, imbalanceRuns, openPocs, openZones, rowSide, statText, type FootprintCandle, type FootprintSettings } from './footprint-data';
 
 import { emptyFootprintColumn } from './tool-layout';
 
 export type FootprintBar = { time: number; open: number; close: number; high: number; low: number; fp: FootprintCandle };
+
+/** Narrowest candle spacing that still fits numbers in the statistics table. */
+export const TABLE_SPACING = 48;
+export const TABLE_ROW = 14, TABLE_LABEL = 50;
+export const tableRows = (mobile: boolean) => STAT_ROWS.filter(r => !mobile || (r.key !== 'max' && r.key !== 'min'));
+export const tableHeight = (mobile: boolean) => tableRows(mobile).length * TABLE_ROW + 2;
 
 // Only prices/times/volumes are renderer inputs; samples are diagnostic output, never reused.
 export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe {
@@ -15,12 +21,13 @@ export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe 
   private request = () => {};
   private lastDraw: OverlaySample[] = [];
   private widths = new Map<string, number>();
-  constructor(private api: OverlayChart, public settings: FootprintSettings, private colors: Palette & { clusterText: string; clusterOutline: string; textShadow: string }, private mobile: boolean) {}
+  constructor(private api: OverlayChart, public settings: FootprintSettings, private colors: Palette & { clusterText: string; clusterOutline: string; textShadow: string; panel?: string; ink?: string }, private mobile: boolean) {}
   attached({ requestUpdate }: Parameters<NonNullable<ISeriesPrimitive<Time>['attached']>>[0]) { this.request = requestUpdate; }
   detached() { this.request = () => {}; }
   pause(value: boolean) { this.paused = value; }
   samples = () => this.lastDraw;
   refresh() { this.request(); }
+  tableOn() { const spacing = this.api.chart.timeScale().options().barSpacing; return this.settings.table && Boolean(this.colors.panel) && !this.hidden && spacing >= TABLE_SPACING; }
   cellWidth() { return this.api.chart.timeScale().options().barSpacing * .9; }
   private measure(ctx: CanvasRenderingContext2D, text: string) {
     const key = `${ctx.font}|${text}`;
@@ -33,6 +40,7 @@ export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe 
     const ts = this.api.chart.timeScale(), spacing = ts.options().barSpacing, w = this.cellWidth(), s = this.settings, c = this.colors;
     const zoom = this.hidden ? 'bodies' : footprintZoomMode(spacing), detailed = zoom === 'detail';
     let texts = 0, cells = 0, imbalances = 0, emptyColumns = 0, stacked = 0, levels = 0, dots = 0;
+    const table = this.tableOn(), tableTop = mediaSize.height - (table ? tableHeight(this.mobile) : 0), statCols: { x: number; fp: FootprintCandle }[] = [];
     // Zoomed out: colour strength is relative to the largest visible candle delta; the delta row collects per candle.
     let maxDelta = 0;
     if (!detailed) for (const b of this.bars) if (b.fp.rows.length) maxDelta = Math.max(maxDelta, Math.abs(b.fp.ask - b.fp.bid));
@@ -42,6 +50,7 @@ export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe 
     const cached = new Map(this.bars.map(bar => [bar.time, bar]));
     const first = range ? Math.max(0, Math.floor(range.from) - 1) : 0;
     const last = range ? Math.min(data.length - 1, Math.ceil(range.to) + 1) : -1;
+    const kept = this.hidden ? { zones: 0, pocs: 0 } : this.drawOpenLevels(ctx, mediaSize.width, data, last);
     for (let index = first; index <= last; index++) {
       const current = data[index]; if (!current || !('open' in current)) continue;
       const time = Number(current.time), saved = cached.get(time);
@@ -51,6 +60,7 @@ export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe 
       const hi = this.api.series.priceToCoordinate(bar.high), lo = this.api.series.priceToCoordinate(bar.low);
       const open = this.api.series.priceToCoordinate(bar.open), close = this.api.series.priceToCoordinate(bar.close);
       if (hi === null || lo === null || open === null || close === null) continue;
+      if (table && bar.fp.rows.length) statCols.push({ x, fp: bar.fp });
       const hasData = bar.fp.rows.length > 0, cluster = detailed && hasData;
       const left = x - w / 2, candleX = cluster ? left + 3 : x, bodyW = cluster || (detailed&&!hasData) ? 4 : Math.max(1, Math.min(spacing * .6, 20));
       if (detailed || !hasData) {
@@ -88,12 +98,7 @@ export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe 
       const cellLeft = left + 9, cellW = w - 9;
       const rows = bar.fp.rows.filter(r => r.bid + r.ask > 0 && r.high > bar.low && r.low < bar.high);
       const peak = Math.max(1e-12, ...rows.map(r => r.bid + r.ask));
-      const stackRuns: { side: 'bid' | 'ask'; low: number; high: number; count: number }[] = [];
-      for (const row of rows) {
-        const side = s.imbalance ? rowImbalance(row.bid, row.ask, s.ratio) : null, run = stackRuns.at(-1);
-        if (side && run && run.side === side && Math.abs(run.high - row.low) < 1e-9 * Math.max(1, row.low)) { run.high = row.high; run.count++; }
-        else if (side) stackRuns.push({ side, low: row.low, high: row.high, count: 1 });
-      }
+      const stackRuns = s.imbalance ? imbalanceRuns(bar.fp.rows) : [];
       for (const row of rows) {
         const topP = Math.min(row.high, bar.high), bottomP = Math.max(row.low, bar.low);
         const y1 = this.api.series.priceToCoordinate(topP), y2 = this.api.series.priceToCoordinate(bottomP);
@@ -105,7 +110,7 @@ export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe 
           this.lastDraw.push({ name: 'Footprint within high/low', price: y1 < hi - 1 ? bar.high : bottomP, drawnY: y1 < hi - 1 ? y1 : y2 });
         }
         cells++;
-        const imbalance = s.imbalance ? rowImbalance(row.bid, row.ask, s.ratio) : null;
+        const imbalance = s.imbalance ? rowSide(row) : null;
         const color = (imbalance ? imbalance === 'ask' : row.ask >= row.bid) ? c.up : c.down;
         ctx.save(); ctx.beginPath(); ctx.rect(cellLeft, y1, cellW, height); ctx.clip();
         ctx.globalAlpha = imbalance ? 1 : s.opacity * .6;
@@ -130,13 +135,13 @@ export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe 
       }
       // Stacked imbalances: 3+ adjacent same-side imbalance rows get a bar on the cell's right edge.
       for (const run of stackRuns) {
-        if (run.count < 3) continue;
+        if (run.count < STACK_MIN) continue;
         const y1 = this.api.series.priceToCoordinate(Math.min(run.high, bar.high)), y2 = this.api.series.priceToCoordinate(Math.max(run.low, bar.low));
         if (y1 === null || y2 === null || y2 <= y1) continue;
         ctx.globalAlpha = 1; ctx.fillStyle = run.side === 'ask' ? c.up : c.down;
         ctx.fillRect(left + w - 3, y1, 3, y2 - y1); stacked++;
       }
-      if (s.totals && lo < mediaSize.height - 24) {
+      if (s.totals && !table && lo < mediaSize.height - 24) {
         ctx.globalAlpha = 1; ctx.font = '11px ui-monospace, monospace'; ctx.textBaseline = 'middle';
         const delta = bar.fp.ask - bar.fp.bid;
         for (const [i, label, color] of [[0, `Δ ${delta >= 0 ? '+' : ''}${formatVolume(delta)}`, delta >= 0 ? c.up : c.down], [1, `V ${formatVolume(bar.fp.bid + bar.fp.ask)}`, c.muted]] as const) {
@@ -145,7 +150,7 @@ export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe 
       }
     }
     // Delta row under the chart: numbers when columns are wide enough, coloured mini-bars when narrow.
-    if (!detailed && s.totals && deltaRow.length) {
+    if (!detailed && !table && s.totals && deltaRow.length) {
       const mid = mediaSize.height - 14, barW = Math.max(1, Math.min(spacing * .6, 12));
       ctx.font = '10px ui-monospace, monospace'; ctx.textBaseline = 'middle';
       for (const { x, delta } of deltaRow) {
@@ -155,9 +160,57 @@ export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe 
       }
       ctx.globalAlpha = 1;
     }
+    if (table) this.drawTable(ctx, statCols, w, mediaSize.width, tableTop);
     ctx.restore();
-    Object.assign(this.api.host.dataset, { footprintMode: zoom, footprintLevels: String(levels), footprintDots: String(dots), footprintDeltaRow: String(!detailed && s.totals ? deltaRow.length : 0), footprintEmpty: String(emptyColumns), footprintOutside: String(this.outside), footprintTexts: String(texts), footprintCells: String(cells), footprintImbalances: String(imbalances), footprintStacked: String(stacked), footprintSpacing: String(spacing) });
+    Object.assign(this.api.host.dataset, { footprintMode: zoom, footprintLevels: String(levels), footprintDots: String(dots), footprintDeltaRow: String(!detailed && s.totals ? deltaRow.length : 0), footprintEmpty: String(emptyColumns), footprintOutside: String(this.outside), footprintTexts: String(texts), footprintCells: String(cells), footprintImbalances: String(imbalances), footprintStacked: String(stacked), footprintZones: String(kept.zones), footprintOpenPocs: String(kept.pocs), footprintTable: String(table ? statCols.length : 0), footprintSpacing: String(spacing) });
   }) }) }];
+  /** Stacked-imbalance zones and candle POCs run right until a later candle trades there again. */
+  private drawOpenLevels(ctx: CanvasRenderingContext2D, width: number, data: readonly unknown[], last: number) {
+    const s = this.settings, c = this.colors, ts = this.api.chart.timeScale(), y = (p: number) => this.api.series.priceToCoordinate(p);
+    let after: { high: number; low: number } | undefined;
+    const from = this.bars.at(-1)?.time;
+    for (let i = last; i < data.length; i++) {
+      const b = data[i] as { time?: unknown; high?: number; low?: number } | undefined;
+      if (!b || b.high === undefined || b.low === undefined || from === undefined || Number(b.time) <= from) continue;
+      after = after ? { high: Math.max(after.high, b.high), low: Math.min(after.low, b.low) } : { high: b.high, low: b.low };
+    }
+    let zones = 0, pocs = 0;
+    ctx.save();
+    if (s.imbalance && s.zones) for (const zone of openZones(this.bars, 8, after)) {
+      const x = ts.timeToCoordinate(zone.time as Time), y1 = y(zone.high), y2 = y(zone.low);
+      if (x === null || y1 === null || y2 === null) continue;
+      const left = x + this.cellWidth() / 2, color = zone.side === 'ask' ? c.up : c.down;
+      ctx.globalAlpha = .14; ctx.fillStyle = color; ctx.fillRect(left, y1, width - left, Math.max(1, y2 - y1));
+      ctx.globalAlpha = .6; ctx.fillRect(left, zone.side === 'ask' ? y2 - 1 : y1, width - left, 1); zones++;
+    }
+    if (s.nakedPoc) for (const poc of openPocs(this.bars, 8, after)) {
+      const x = ts.timeToCoordinate(poc.time as Time), py = y(poc.price);
+      if (x === null || py === null) continue;
+      ctx.globalAlpha = .75; ctx.strokeStyle = c.poc; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(x + this.cellWidth() / 2, Math.round(py) + .5); ctx.lineTo(width, Math.round(py) + .5); ctx.stroke(); pocs++;
+    }
+    ctx.restore();
+    return { zones, pocs };
+  }
+  /** One column per candle under the chart: volume, delta, delta %, highest/lowest delta and trades. */
+  private drawTable(ctx: CanvasRenderingContext2D, cols: { x: number; fp: FootprintCandle }[], w: number, width: number, top: number) {
+    const c = this.colors, rows = tableRows(this.mobile);
+    let maxVol = 0, maxDelta = 0;
+    for (const { fp } of cols) { maxVol = Math.max(maxVol, fp.bid + fp.ask); maxDelta = Math.max(maxDelta, Math.abs(fp.ask - fp.bid)); }
+    ctx.globalAlpha = 1; ctx.fillStyle = c.panel ?? ''; ctx.fillRect(0, top, width, rows.length * TABLE_ROW + 2);
+    ctx.globalAlpha = .5; ctx.fillStyle = c.muted; ctx.fillRect(0, top, width, 1);
+    ctx.font = '10px ui-monospace, monospace'; ctx.textBaseline = 'middle';
+    for (const { x, fp } of cols) for (const [i, row] of rows.entries()) {
+      const y = top + 2 + i * TABLE_ROW, delta = fp.ask - fp.bid, total = fp.bid + fp.ask, text = statText(fp, row.key);
+      if (row.key === 'delta' || row.key === 'deltaPct') { ctx.globalAlpha = .5 * (row.key === 'delta' ? deltaStrength(delta, maxDelta) : Math.min(1, .2 + Math.abs(delta) / Math.max(1e-12, total) * 2)); ctx.fillStyle = delta >= 0 ? c.up : c.down; ctx.fillRect(x - w / 2, y, w, TABLE_ROW - 1); }
+      else if (row.key === 'volume' && maxVol > 0) { ctx.globalAlpha = .3; ctx.fillStyle = c.muted; ctx.fillRect(x - w / 2, y, w * total / maxVol, TABLE_ROW - 1); }
+      ctx.globalAlpha = 1; ctx.fillStyle = row.key === 'max' ? c.up : row.key === 'min' ? c.down : c.ink ?? c.clusterText;
+      ctx.fillText(text, x - Math.min(this.measure(ctx, text), w - 2) / 2, y + TABLE_ROW / 2, w - 2);
+    }
+    ctx.globalAlpha = 1; ctx.fillStyle = c.panel ?? ''; ctx.fillRect(0, top + 1, TABLE_LABEL, rows.length * TABLE_ROW + 1);
+    ctx.fillStyle = c.muted;
+    for (const [i, row] of rows.entries()) ctx.fillText(row.label, 5, top + 2 + i * TABLE_ROW + TABLE_ROW / 2, TABLE_LABEL - 6);
+  }
   paneViews() { return this.views; }
   /** Medium zoom: thin per-level bars inside high–low, coloured by level delta (strength by size), yellow POC tick, thin wick. */
   private drawLevels(ctx: CanvasRenderingContext2D, bar: FootprintBar, x: number, w: number, hi: number, lo: number, height: number) {

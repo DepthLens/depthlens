@@ -1,14 +1,16 @@
 import type { IChartApi, IPanePrimitive, IPanePrimitivePaneView, Time, UTCTimestamp } from 'lightweight-charts';
-import type { CvdBar } from './cvd-data';
+import type { CvdBar, Divergence } from './cvd-data';
 
 // Reset marks are anchored to time and drawn by the native CVD pane.
 export class CvdResetPrimitive implements IPanePrimitive<Time> {
   times: number[] = [];
+  lines: Divergence[] = [];
   private request = () => {};
-  constructor(private chart: IChartApi, private color: string) {}
+  constructor(private chart: IChartApi, private color: string, private line?: { high: string; low: string; y: (value: number) => number | null }) {}
   attached({ requestUpdate }: Parameters<NonNullable<IPanePrimitive<Time>['attached']>>[0]) { this.request = requestUpdate; }
   detached() { this.request = () => {}; }
   setBars(bars: CvdBar[]) { this.times = bars.filter(b => b.reset).map(b => b.time); this.request(); }
+  setLines(lines: Divergence[]) { this.lines = lines; this.request(); }
   private views: IPanePrimitivePaneView[] = [{ zOrder: () => 'bottom', renderer: () => ({ draw: target => {
     target.useMediaCoordinateSpace(({ context, mediaSize }) => {
       context.strokeStyle = this.color; context.globalAlpha = .25; context.lineWidth = 1; context.setLineDash([2,4]);
@@ -17,7 +19,16 @@ export class CvdResetPrimitive implements IPanePrimitive<Time> {
         if (x === null || x < 0 || x > mediaSize.width) continue;
         context.beginPath(); context.moveTo(x,0); context.lineTo(x,mediaSize.height); context.stroke();
       }
-      context.setLineDash([]); context.globalAlpha = 1;
+      context.setLineDash([]);
+      const line = this.line, at = (t: number) => this.chart.timeScale().timeToCoordinate(t / 1000 as UTCTimestamp);
+      if (line) for (const d of this.lines) {
+        const x1 = at(d.from), x2 = at(d.to), y1 = line.y(d.a), y2 = line.y(d.b);
+        if (x1 === null || x2 === null || y1 === null || y2 === null || x2 < 0 || x1 > mediaSize.width) continue;
+        context.strokeStyle = context.fillStyle = line[d.kind]; context.globalAlpha = .9; context.lineWidth = 1.5;
+        context.beginPath(); context.moveTo(x1, y1); context.lineTo(x2, y2); context.stroke();
+        for (const [x, y] of [[x1, y1], [x2, y2]] as const) { context.beginPath(); context.arc(x, y, 2.5, 0, Math.PI * 2); context.fill(); }
+      }
+      context.globalAlpha = 1;
     });
   } }) }];
   paneViews() { return this.views; }
@@ -54,4 +65,10 @@ export async function checkPaneAlignment(chart: IChartApi) {
   } finally { chart.timeScale().setVisibleLogicalRange(range); await wait(); }
   for (const r of results) console.info(`[DepthLens] ${r.name}: ${r.pass ? 'PASS' : 'FAIL'} (${r.error.toFixed(2)}px)`);
   return results;
+}
+/** Times of the CVD pane: every candle time plus CVD bars from the first candle on. CVD bars older than the first
+ * candle would add points in front of the candles, shift the chart's bar numbers and leave the footprint empty. */
+export function paneTimes(candles: readonly number[], bars: Iterable<number>): number[] {
+  const first = candles[0] ?? -Infinity;
+  return [...new Set([...candles, ...[...bars].filter(t => t >= first)])].sort((a, b) => a - b);
 }

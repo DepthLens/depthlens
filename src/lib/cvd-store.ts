@@ -63,8 +63,8 @@ function putTrade(e: BybitEntry, id: string, time: number, price: number, size: 
   e.trades.set(id, { time, price, size, buy }); e.first = e.first === null ? time : Math.min(e.first, time);
   const bucket=Math.floor(time/60000)*60000,last=e.minutes.at(-1);
   if(!e.dirty&&(!last||bucket>=last.time)){
-    const b=last?.time===bucket?last:deltaBar(bucket,0,0),sign=buy?1:-1;
-    b.quote+=sign*price*size;b.coin+=sign*size;b.quoteHigh=Math.max(b.quoteHigh,b.quote);b.quoteLow=Math.min(b.quoteLow,b.quote);b.coinHigh=Math.max(b.coinHigh,b.coin);b.coinLow=Math.min(b.coinLow,b.coin);b.path=true;
+    const b=last?.time===bucket?last:{...deltaBar(bucket,0,0),vol:0,volCoin:0},sign=buy?1:-1;
+    b.quote+=sign*price*size;b.coin+=sign*size;b.quoteHigh=Math.max(b.quoteHigh,b.quote);b.quoteLow=Math.min(b.quoteLow,b.quote);b.coinHigh=Math.max(b.coinHigh,b.coin);b.coinLow=Math.min(b.coinLow,b.coin);b.path=true;b.vol=(b.vol??0)+price*size;b.volCoin=(b.volCoin??0)+size;
     if(b!==last)e.minutes.push(b);
   }else e.dirty=true;
   // Bound memory to the actual most recent 24h; the coverage label follows retained data.
@@ -94,7 +94,8 @@ export function cvdData(source: 'binance' | 'bybit', symbol: string, minutes: nu
   if (source === 'bybit') {
     const e = tradeEntry(symbol), minute = new Map<number, DeltaBar>();
     if(e.dirty)for (const t of [...e.trades.values()].sort((a,b) => a.time-b.time)) {
-      const time = Math.floor(t.time / 60000) * 60000, b = minute.get(time) ?? deltaBar(time, 0, 0), sign = t.buy ? 1 : -1;
+      const time = Math.floor(t.time / 60000) * 60000, b: DeltaBar = minute.get(time) ?? { ...deltaBar(time, 0, 0), vol: 0, volCoin: 0 }, sign = t.buy ? 1 : -1;
+      b.vol = (b.vol ?? 0) + t.price * t.size; b.volCoin = (b.volCoin ?? 0) + t.size;
       b.quote += sign * t.price * t.size; b.coin += sign * t.size;
       b.quoteHigh = Math.max(b.quoteHigh, b.quote); b.quoteLow = Math.min(b.quoteLow, b.quote); b.coinHigh = Math.max(b.coinHigh, b.coin); b.coinLow = Math.min(b.coinLow, b.coin); b.path = true; minute.set(time,b);
     }

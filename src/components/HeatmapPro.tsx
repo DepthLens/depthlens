@@ -3,7 +3,8 @@ import { Pause, Play, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DEPTH_NOTE, IMB_PCTS, REPLAY_SPEEDS, type ProSettings } from '@/lib/heatmap-pro';
 import { ALERT_LABEL, type AlertKind, type AlertSettings } from '@/lib/heatmap-alerts';
-import { heatTape, type TapeTrade } from '@/lib/heatmap-tape';
+import { heatTape, type TapeOrder, type TapeTrade } from '@/lib/heatmap-tape';
+import { SWEEP_LEVELS, flowNow, flowSpeed, latestFlow, type FlowSpeed } from '@/lib/taker-orders';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
 
 export type ReplayState = { on: boolean; playing: boolean; speed: number; start: number; t: number };
@@ -46,8 +47,8 @@ export function HeatmapProPanel({ pro, update, alerts, updateAlerts, recordedNot
     <Num mobile={mobile} label="T&S: big trade (USDT)" step={10000} value={pro.tapeBig} onChange={v => update({ tapeBig: v })} />
     <Num mobile={mobile} label="Bubble size text from (USDT)" step={50000} value={pro.bubbleText} onChange={v => update({ bubbleText: v })} />
     <div className={head}>Markers (context, not signals)</div>
-    <Toggle mobile={mobile} label="P · Pulled / spoof (≥70% gone in 10s)" checked={pro.pulled} onChange={v => update({ pulled: v })} />
-    <Toggle mobile={mobile} label="◆ Iceberg (30s traded > 2× visible)" checked={pro.iceberg} onChange={v => update({ iceberg: v })} />
+    <Toggle mobile={mobile} label="P · Pulled (≥70% gone in 10s, little traded)" checked={pro.pulled} onChange={v => update({ pulled: v })} />
+    <Toggle mobile={mobile} label="◆ Possible iceberg (30s traded > 2× visible)" checked={pro.iceberg} onChange={v => update({ iceberg: v })} />
     <Toggle mobile={mobile} label="▲ Absorption (top 5% burst, < 2 ticks)" checked={pro.absorption} onChange={v => update({ absorption: v })} />
     <div className={head}>Alerts {signedIn ? '(saved to your account on this browser)' : '(sign in to save per account)'}</div>
     {(Object.keys(ALERT_LABEL) as AlertKind[]).map(k => <Toggle key={k} mobile={mobile} label={ALERT_LABEL[k]} checked={alerts[k]} onChange={v => updateAlerts({ [k]: v })} />)}
@@ -76,8 +77,17 @@ export function ReplayBar({ replayRef, api, minTime, onExit, mobile }: { replayR
   </div>;
 }
 
+function useTapeSpeed(symbol: string) {
+  const [speed, setSpeed] = useState<FlowSpeed | null>(null);
+  useEffect(() => {
+    const read = () => { const store = latestFlow(symbol); setSpeed(store ? flowSpeed(store, flowNow(symbol)) : null); };
+    read(); const t = setInterval(read, 1000); return () => clearInterval(t);
+  }, [symbol]);
+  return speed;
+}
+
 export function TimeSales({ symbol, spec, minSize, bigSize, replay }: { symbol: string; spec: PriceSpec | undefined; minSize: number; bigSize: number; replay: MutableRefObject<TapeTrade[] | null>; onMin: (v: number) => void }) {
-  const [rows, setRows] = useState<TapeTrade[]>([]);
+  const [rows, setRows] = useState<(TapeTrade & Partial<TapeOrder>)[]>([]);
   const hover = useRef(false);
   useEffect(() => {
     let version = -1;
@@ -86,23 +96,31 @@ export function TimeSales({ symbol, spec, minSize, bigSize, replay }: { symbol: 
       const rep = replay.current;
       if (rep) { setRows(rep.filter(x => x.notional >= minSize).slice(0, 120)); return; }
       if (heatTape.version === version) return;
-      version = heatTape.version; setRows(heatTape.latest(120, minSize));
+      version = heatTape.version; setRows(heatTape.orders(120, minSize));
     }, 250);
     return () => clearInterval(t);
   }, [minSize, replay]);
-  const coin = symbol.replace(/USDT$/, '');
+  const speed = useTapeSpeed(symbol);
+  const coin = symbol.replace(/USDT$/, ''), history = Boolean(replay.current);
   const fmtT = (t: number) => { const d = new Date(t); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`; };
+  const px = (p: number) => spec ? formatPrice(p, spec) : p.toFixed(2);
+  const share = speed?.buyShare ?? null;
   return <div className="flex h-full flex-col text-[11px] tabular-nums" data-testid="time-sales" onMouseEnter={() => { hover.current = true; }} onMouseLeave={() => { hover.current = false; }}>
     <div className="flex items-center justify-between gap-2 border-b border-t-border px-2 py-1 text-t-muted">
-      <span className="font-semibold text-t-text">Time & Sales{replay.current ? ' · history' : ''}</span>
+      <span className="font-semibold text-t-text">Time & Sales{history ? ' · history' : ''}</span>
       {minSize > 0 && <span title="Change in Edit" data-testid="tape-min">≥ {compact(minSize)} USDT</span>}
     </div>
+    {!history && share !== null && speed && <div className="space-y-1 border-b border-t-border px-2 py-1" data-testid="tape-speed" title="Last 10 seconds of traded value, bought against sold, compared with this coin's own usual 10 seconds">
+      <div className="flex justify-between"><span className="text-t-up">Buy {Math.round(share * 100)}%</span><span className="text-t-muted">{speed.pace === null ? '10 s' : `10 s · ${speed.pace >= 10 ? Math.round(speed.pace) : speed.pace.toFixed(1)}× usual`}</span><span className="text-t-down">Sell {100 - Math.round(share * 100)}%</span></div>
+      <div className="flex h-1 overflow-hidden rounded-sm bg-t-down"><div className="bg-t-up" style={{ width: `${share * 100}%` }} /></div>
+    </div>}
     <div className="grid grid-cols-[1fr_1fr_auto] gap-x-2 border-b border-t-border px-2 py-0.5 text-t-muted"><span>Time</span><span className="text-right">Price</span><span className="text-right">Size {coin}</span></div>
     <div className="min-h-0 flex-1 overflow-y-auto">
       {rows.length === 0 && <p className="p-2 text-t-muted">Waiting for trades…</p>}
-      {rows.map((r, i) => <div key={`${r.t}:${i}`} className={`grid grid-cols-[1fr_1fr_auto] gap-x-2 px-2 ${r.side === 'Buy' ? 'text-t-up' : 'text-t-down'} ${r.notional >= bigSize ? 'bg-t-border/40 font-bold' : ''}`}>
-        <span>{fmtT(r.t)}</span><span className="text-right">{spec ? formatPrice(r.price, spec) : r.price.toFixed(2)}</span><span className="text-right" title={`${compact(r.notional)} USDT`}>{r.coin >= 100 ? r.coin.toFixed(0) : r.coin.toFixed(3)}</span>
-      </div>)}
+      {rows.map((r, i) => { const big = r.notional >= bigSize, sweep = (r.levels ?? 1) >= SWEEP_LEVELS;
+        return <div key={`${r.t}:${i}`} title={`${compact(r.notional)} USDT${(r.levels ?? 1) > 1 ? `\nOne order, ${r.levels} price levels: ${px(r.first ?? r.price)} → ${px(r.last ?? r.price)}` : ''}`} className={`grid grid-cols-[1fr_1fr_auto] gap-x-2 px-2 ${r.side === 'Buy' ? 'text-t-up' : 'text-t-down'} ${big ? `${r.side === 'Buy' ? 'bg-t-up/20' : 'bg-t-down/20'} font-bold` : ''}`}>
+          <span>{fmtT(r.t)}</span><span className="text-right">{sweep && <span className="mr-1 text-t-text" title="Went through 10 or more price levels at once">»</span>}{px(r.price)}</span><span className="text-right">{r.coin >= 100 ? r.coin.toFixed(0) : r.coin.toFixed(3)}</span>
+        </div>; })}
     </div>
   </div>;
 }

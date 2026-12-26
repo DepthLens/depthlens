@@ -5,12 +5,12 @@ import { addTailTrade, isRecordedProfile } from './volume-profile-recorded';
 export const PROFILE_RANGES = ['Visible','Today','Yesterday','Asia','London','New York','1h','4h','12h','24h','3d','Custom'] as const;
 export type ProfileRange = typeof PROFILE_RANGES[number];
 export const RANGE_LABEL: Record<ProfileRange,string> = { Visible:'Visible range', Today:'Today (00:00 UTC)', Yesterday:'Yesterday', Asia:'Asia session', London:'London session', 'New York':'New York session', '1h':'Last 1h', '4h':'Last 4h', '12h':'Last 12h', '24h':'Last 24h', '3d':'Last 3 days', Custom:'Custom' };
-export type ProfileSettings = { range: ProfileRange; rows: 'Auto' | '50' | '100'; valueArea: number; split: boolean; position: 'right' | 'left'; opacity: number; customFrom: string; customTo: string; delta: boolean; naked: boolean };
+export type ProfileSettings = { range: ProfileRange; rows: 'Auto' | '50' | '100'; valueArea: number; split: boolean; position: 'right' | 'left'; opacity: number; customFrom: string; customTo: string; delta: boolean; naked: boolean; prevDay: boolean; nodes: boolean };
 export const PROFILE_KEY = 'depthlens.volume-profile.v1';
-export const PROFILE_DEFAULT: ProfileSettings = { range: 'Visible', rows: 'Auto', valueArea: 70, split: true, position: 'right', opacity: .55, customFrom: '', customTo: '', delta: false, naked: false };
+export const PROFILE_DEFAULT: ProfileSettings = { range: 'Visible', rows: 'Auto', valueArea: 70, split: true, position: 'right', opacity: .55, customFrom: '', customTo: '', delta: false, naked: false, prevDay: true, nodes: false };
 const isoOrEmpty = (v: unknown) => typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : '';
 export function restoreProfile(raw: string | null): ProfileSettings {
-  try { const d = JSON.parse(raw ?? 'null'); return { range: (PROFILE_RANGES as readonly string[]).includes(d?.range) ? d.range : 'Visible', rows: ['Auto','50','100'].includes(d?.rows) ? d.rows : 'Auto', valueArea: Math.max(50, Math.min(90, Number(d?.valueArea) || 70)), split: d?.split !== false, position: d?.position === 'left' ? 'left' : 'right', opacity: Math.max(.1, Math.min(.9, Number(d?.opacity) || .55)), customFrom: isoOrEmpty(d?.customFrom), customTo: isoOrEmpty(d?.customTo), delta: d?.delta === true, naked: d?.naked === true }; } catch { return { ...PROFILE_DEFAULT }; }
+  try { const d = JSON.parse(raw ?? 'null'); return { range: (PROFILE_RANGES as readonly string[]).includes(d?.range) ? d.range : 'Visible', rows: ['Auto','50','100'].includes(d?.rows) ? d.rows : 'Auto', valueArea: Math.max(50, Math.min(90, Number(d?.valueArea) || 70)), split: d?.split !== false, position: d?.position === 'left' ? 'left' : 'right', opacity: Math.max(.1, Math.min(.9, Number(d?.opacity) || .55)), customFrom: isoOrEmpty(d?.customFrom), customTo: isoOrEmpty(d?.customTo), delta: d?.delta === true, naked: d?.naked === true, prevDay: d?.prevDay !== false, nodes: d?.nodes === true }; } catch { return { ...PROFILE_DEFAULT }; }
 }
 const DAY = 86400000, HOUR = 3600000;
 export const SESSIONS = { Asia: [0, 9], London: [7, 16], 'New York': [12, 21] } as const;
@@ -132,4 +132,65 @@ export function buildProfile(candles: VolumeCandle[], trades: Pick<LiveBucket,'t
   }
   rows.forEach((r,i)=>{r.inArea=i>=lower&&i<=upper;});
   return { rows,total,poc:base+(poc+.5)*step,vah:base+(upper+1)*step,val:base+lower*step,area,split:candles.some(c=>c.buy!==null),step };
+}
+
+// ---- Levels of finished UTC days, from candles (every pair) ----
+export type DayLevels = { day: number; poc: number; vah: number; val: number; low: number; high: number };
+/** POC and value area of one UTC day. Candle volume is spread over each candle's range, so the levels are estimates. */
+export function dayLevels(candles: readonly VolumeCandle[], day: number, tick: number, valueArea = 70): DayLevels | null {
+  const list = candles.filter(c => c.time >= day && c.time < day + DAY); if (!list.length) return null;
+  let low = Infinity, high = -Infinity;
+  for (const c of list) { if (c.low < low) low = c.low; if (c.high > high) high = c.high; }
+  if (!(high > low)) return null;
+  const p = buildProfile(list, [], low, high, tick, { ...PROFILE_DEFAULT, rows: '100', valueArea }, day, day + DAY - 1);
+  return p.total > 0 ? { day, poc: p.poc, vah: p.vah, val: p.val, low, high } : null;
+}
+/** Finished days whose first candle is there, so a half-loaded day never gives a level. */
+export function finishedDays(candles: readonly VolumeCandle[], now: number, spanMs: number): number[] {
+  const today = Math.floor(now / DAY) * DAY, first = candles[0]?.time; if (first === undefined) return [];
+  const out: number[] = [];
+  for (let d = today - DAY; d >= first - spanMs; d -= DAY) if (candles.some(c => c.time < d + spanMs && c.time >= d)) out.push(d);
+  return out.reverse();
+}
+/** Earlier days' POCs that no later candle has reached. */
+export function untouchedPocs(days: readonly DayLevels[], candles: readonly VolumeCandle[]) {
+  return days.filter(d => !candles.some(c => c.time >= d.day + DAY && c.low <= d.poc && c.high >= d.poc)).map(d => ({ day: d.day, price: d.poc }));
+}
+const dayCache = new Map<string, { at: number; candles: VolumeCandle[] }>();
+export const DAY_CANDLE_MS = 300000;
+/** One request of 5m candles (about 5 days on Binance, 3 on Bybit), kept for 5 minutes. */
+export async function loadDayCandles(source: TradeSource, symbol: string, now = Date.now()): Promise<VolumeCandle[]> {
+  const key = `${source}:${symbol}`, hit = dayCache.get(key);
+  if (hit && now - hit.at < 300000) return hit.candles;
+  if (now < pausedUntil) return hit?.candles ?? [];
+  const r = await fetch(source === 'binance' ? `https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=5m&limit=1500` : `https://api.bybit.com/v5/market/kline?category=linear&symbol=${symbol}&interval=5&limit=1000`);
+  if (r.status === 429 || r.status === 418) pausedUntil = Date.now() + 60000;
+  if (!r.ok) return hit?.candles ?? [];
+  const body = await r.json(), list = source === 'binance' ? body : body?.result?.list;
+  if (!Array.isArray(list)) return hit?.candles ?? [];
+  const candles: VolumeCandle[] = list.map((k: string[]) => ({ time: Number(k[0]), low: Number(k[3]), high: Number(k[2]), volume: Number(k[5]), buy: source === 'binance' ? Number(k[9]) : null })).filter(c => Number.isFinite(c.time) && c.high >= c.low && c.volume >= 0).sort((a, b) => a.time - b.time);
+  dayCache.set(key, { at: now, candles });
+  return candles;
+}
+
+// ---- High and low volume areas ----
+export type ProfileNode = { kind: 'high' | 'low'; price: number; volume: number };
+/** Clear peaks and gaps of the profile. A peak needs at least 35% of the largest row and must stand 30% above the dips beside it. */
+export function profileNodes(rows: readonly ProfileRow[], max = 3): ProfileNode[] {
+  const first = rows.findIndex(r => r.volume > 0); let last = rows.length - 1; while (last > first && !(rows[last]!.volume > 0)) last--;
+  if (first < 0 || last - first < 8) return [];
+  const used = rows.slice(first, last + 1), n = used.length, w = Math.max(1, Math.round(n / 40));
+  const v = used.map((_, i) => { let sum = 0, k = 0; for (let j = Math.max(0, i - w); j <= Math.min(n - 1, i + w); j++) { sum += used[j]!.volume; k++; } return sum / k; });
+  const top = Math.max(...v), mid = (i: number) => (used[i]!.low + used[i]!.high) / 2;
+  // Walk once and keep a turning point only when volume moved 30% away from it.
+  const turns: { i: number; high: boolean }[] = []; let hi = 0, lo = 0, up = true;
+  for (let i = 1; i < n; i++) {
+    if (up) { if (v[i]! > v[hi]!) hi = i; else if (v[i]! < v[hi]! * .7) { turns.push({ i: hi, high: true }); up = false; lo = i; } }
+    else { if (v[i]! < v[lo]!) lo = i; else if (v[i]! > v[lo]! / .7) { turns.push({ i: lo, high: false }); up = true; hi = i; } }
+  }
+  if (up) turns.push({ i: hi, high: true });
+  const highs = turns.filter(t => t.high && v[t.i]! >= top * .35).sort((a, b) => v[b.i]! - v[a.i]!).slice(0, max);
+  const from = Math.min(...highs.map(t => t.i)), to = Math.max(...highs.map(t => t.i));
+  const lows = turns.filter(t => !t.high && t.i > from && t.i < to).sort((a, b) => v[a.i]! - v[b.i]!).slice(0, max);
+  return [...highs.map(t => ({ kind: 'high' as const, price: mid(t.i), volume: used[t.i]!.volume })), ...lows.map(t => ({ kind: 'low' as const, price: mid(t.i), volume: used[t.i]!.volume }))];
 }
