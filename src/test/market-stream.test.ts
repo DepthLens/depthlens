@@ -87,15 +87,18 @@ it('multiplexes book subscriptions onto existing sockets without opening an extr
   expect(FakeSocket.instances).toHaveLength(1); stop();
 });
 it('opens one Binance book socket for depth, replays it after reconnect and closes it with the last topic', () => {
-  const connection = vi.fn();
+  const connection = vi.fn(), receive = vi.fn();
   const stop = marketStream('wss://binance-market', vi.fn());
   const active = FakeSocket.instances[0]; if (!active) throw new Error(); active.readyState = 1; active.onopen?.();
-  const unsubscribe = connectionManager.subscribe('binance', 'btcusdt@depth@100ms', vi.fn(), connection);
+  const unsubscribe = connectionManager.subscribe('binance', 'btcusdt@depth@100ms', receive, connection);
   const socket = FakeSocket.instances[1]; if (!socket) throw new Error();
-  expect(socket.url).toBe('wss://fstream.binance.com/stream');
+  expect(socket.url).toBe('wss://fstream.binance.com/public/stream');
   expect(active.send).not.toHaveBeenCalled();
   socket.readyState = 1; socket.onopen?.();
   expect(JSON.parse(socket.send.mock.calls.at(-1)?.[0] ?? '{}')).toMatchObject({ method: 'SUBSCRIBE', params: ['btcusdt@depth@100ms'] });
+  const update = { stream: 'btcusdt@depth@100ms', data: { e: 'depthUpdate', s: 'BTCUSDT', b: [], a: [] } };
+  socket.onmessage?.({ data: JSON.stringify(update) }); expect(receive).toHaveBeenLastCalledWith(update);
+  socket.onmessage?.({ data: JSON.stringify(update.data) }); expect(receive).toHaveBeenLastCalledWith(update.data);
   socket.onerror?.(); socket.readyState = 3; vi.advanceTimersByTime(1000);
   const next = FakeSocket.instances.at(-1); if (!next || next === socket) throw new Error(); next.readyState = 1; next.onopen?.();
   expect(JSON.parse(next.send.mock.calls.at(-1)?.[0] ?? '{}')).toMatchObject({ method: 'SUBSCRIBE', params: ['btcusdt@depth@100ms'] });

@@ -4,8 +4,8 @@ type Options = { exchange?: ConnectionSource; purpose?: 'active' | 'markets' | '
 type Entry = { key: string; url: string; socket?: WebSocket; stopped: boolean; timer?: ReturnType<typeof setTimeout>; idle?: ReturnType<typeof setTimeout>; failures: number; state: string; lastError: string; lastMessageAt: number | null; connectedAt: number | null; stop: (reason: string) => void };
 type Topic = { receive: (data: any) => void; connection: (open: boolean) => void };
 
-// Binance moved trades/klines/tickers to /market; depth still arrives on the combined public endpoint.
-const BINANCE_BOOK_URL = 'wss://fstream.binance.com/stream';
+// Binance serves trades/klines/tickers on /market and depth on /public; the old address without a route was retired on 2026-04-23.
+const BINANCE_BOOK_URL = 'wss://fstream.binance.com/public/stream';
 // This module is the only WebSocket owner. Retired sockets remain tracked until CLOSED.
 class ConnectionManager {
   private entries = new Map<string, Entry>();
