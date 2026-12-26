@@ -411,9 +411,58 @@
 .tools-embed > div > section > div:first-child { display: none !important; }
 
 /* Pairs selector */
-@keyframes ps-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
-.ps-in { animation: ps-in 200ms ease-out both; }
-.ps-out { animation: ps-in 200ms ease-in reverse both; }
+/* Small motions from the user's reference video (Dec 26). The runtime part is src/lib/motion.ts. All of them run only on
+   an action or while something loads, animate opacity, transform or clip-path (the switch knob: its own two edges),
+   and none is tied to a chart's drawing loop. Reduced motion is at the end of this block. */
+/* menus open out of their own button; the origin is set by the component */
+@keyframes om-in { from { opacity: 0; transform: scale(.88) translateY(-6px); } to { opacity: 1; transform: none; } }
+/* a leaving element needs its own keyframes: with the same name the browser would not start the animation again */
+@keyframes om-out { to { opacity: 0; transform: scale(.88) translateY(-6px); } }
+.om-in { animation: om-in 200ms cubic-bezier(.2,.85,.25,1) both; }
+.om-out { animation: om-out 180ms cubic-bezier(.5,0,.8,.4) both; }
+/* search field growing out of the Pairs button: the title fades, the field fades in once there is room */
+@keyframes mo-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes mo-gone { to { opacity: 0; } }
+@keyframes pairs-mark { from { transform: translateX(4px); } to { transform: none; } }
+.pairs-field { animation: mo-fade 160ms 70ms ease-out both; }
+.pairs-title { animation: mo-fade 160ms 60ms ease-out both; white-space: nowrap; }
+.pairs-mark { animation: pairs-mark 200ms ease-out both; }
+/* switch knob: the front edge leaves first and the back edge follows, so it is a pill on the way */
+.switch-thumb { position: absolute; top: 0; bottom: 0; left: 0; right: 16px; transition: left 130ms ease-out, right 230ms 50ms cubic-bezier(.3,1.35,.5,1); }
+.switch-thumb[data-state="checked"] { left: 16px; right: 0; transition: right 130ms ease-out, left 230ms 50ms cubic-bezier(.3,1.35,.5,1); }
+/* gliding highlight of a button row */
+.glide-layer { position: absolute; left: 0; top: 0; z-index: 5; pointer-events: none; overflow: hidden; background: var(--t-accent); color: var(--t-accent-fg-sm, var(--t-bg)); will-change: clip-path; }
+.glide-copy { position: absolute; display: flex; align-items: center; justify-content: center; white-space: nowrap; }
+.glide-copy svg { width: 1rem; height: 1rem; flex-shrink: 0; }
+[data-gliding] { background: transparent !important; color: var(--glide-idle) !important; box-shadow: none !important; transition: none !important; }
+/* hold to confirm */
+.hold-btn { overflow: hidden; touch-action: manipulation; -webkit-touch-callout: none; user-select: none; }
+.hold-btn::before { content: ""; position: absolute; inset: 0; background: var(--t-down); opacity: .85; transform: scaleX(0); transform-origin: left; transition: transform 220ms ease-out; }
+.hold-btn[data-holding]::before { transform: scaleX(1); transition: transform 900ms linear; }
+.hold-btn[data-holding] { color: #fff; }
+.hold-btn > svg { position: relative; }
+/* skeletons: bars where the content will be, one sheen across all of them, then a crossfade */
+.sk-bar { display: inline-block; border-radius: 3px; color: transparent; background: color-mix(in oklab, var(--t-muted) 24%, transparent); background-clip: padding-box; line-height: 1.05; vertical-align: middle; user-select: none; }
+.sk-sheen { position: relative; overflow: hidden; }
+.sk-sheen::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, color-mix(in oklab, var(--t-text) 9%, transparent) 50%, transparent 70%); transform: translateX(-100%); animation: sk-sheen 1.4s ease-in-out infinite; }
+@keyframes sk-sheen { to { transform: translateX(100%); } }
+.sk-in { animation: mo-fade 260ms ease-out both; }
+.sk-out { animation: mo-gone 240ms ease-in both; }
+.sk-late { animation: mo-fade 200ms 140ms ease-out both; }
+.sk-chart { position: absolute; inset: 44px 72px 30px 8px; pointer-events: none; }
+.sk-chart .sk-sheen { display: flex; justify-content: space-between; height: 100%; }
+.sk-chart .sk-sheen::after { background: linear-gradient(100deg, transparent 35%, color-mix(in oklab, var(--t-text) 5%, transparent) 50%, transparent 65%); }
+.sk-chart i { position: relative; display: block; width: 1.9%; max-width: 12px; border-radius: 2px; background: color-mix(in oklab, var(--t-muted) 20%, transparent); }
+.sk-chart i::before { content: ""; position: absolute; left: calc(50% - .5px); top: -14%; bottom: -14%; width: 1px; background: inherit; }
+@media (prefers-reduced-motion: reduce) {
+  .om-in { animation-name: mo-fade; }
+  .om-out { animation-name: mo-gone; }
+  .pairs-field, .pairs-title, .pairs-mark { animation: none; }
+  .switch-thumb, .switch-thumb[data-state="checked"] { transition: none; }
+  .hold-btn::before { transition: none; transform: none; opacity: 0; }
+  .hold-btn[data-holding]::before { transition: opacity 900ms linear; transform: none; opacity: .85; }
+  .sk-sheen::after { animation: none; display: none; }
+}
 .pairs-icon .pairs-coin-a, .pairs-icon .pairs-coin-b { transition: transform 150ms ease-out; transform-box: fill-box; transform-origin: center; }
 .pairs-btn:hover .pairs-coin-a { transform: translateX(1px) rotate(-10deg); }
 .pairs-btn:hover .pairs-coin-b { transform: translateX(-1px) rotate(10deg); }
@@ -448,7 +497,7 @@ html.lp-smooth { scroll-behavior: smooth; }
   .lp-flash-up, .lp-flash-down { animation: none; }
 }
 
-/* Landing motion = terminal dropdown motion (ps-in): 8px downward reveal, 200ms ease-out, once. */
+/* Landing motion: 8px downward reveal, 200ms ease-out, once. */
 @keyframes lp-rise { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
 .lp-rise { animation: lp-rise .65s cubic-bezier(.16,1,.3,1) both; }
 .lp-seq, .lp-spin, .lp-spin-left, .lp-spin-right, .lp-reveal { opacity: 0; transform: translateY(-8px); transition: opacity .65s cubic-bezier(.16,1,.3,1), transform .65s cubic-bezier(.16,1,.3,1); transition-delay: var(--d, 0ms); }
@@ -1312,6 +1361,14 @@ button.lp13-btn, .lp13-user, .lp13-foot-links button { cursor: pointer; font-fam
 .lp13-risk { margin: 0; font-size: 12px; line-height: 1.6; color: var(--faint); max-width: 62em; }
 .lp13-risk b { color: var(--muted); font-weight: 600; }
 .lp13-copy { margin: 0; font-size: 12px; color: var(--faint); }
+
+/* crosshair of the Volume Profile demo: the price label leans with the cursor's speed (src/lib/motion.ts) */
+.lp13-cross { position: absolute; inset: 0; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity .15s; }
+.lp13-cross[data-on] { opacity: 1; }
+.lp13-cross i { position: absolute; left: 0; top: 0; }
+.lp13-cross i:first-child { height: 100%; border-left: 1px dashed rgba(255,255,255,.28); }
+.lp13-cross i:nth-child(2) { width: 100%; border-top: 1px dashed rgba(255,255,255,.28); }
+.lp13-cross b { position: absolute; left: 0; top: 0; padding: 4px 9px; border-radius: 6px; background: var(--text); color: #0b0d11; font-size: 13px; font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; will-change: transform; }
 
 /* reveal (only once the runtime has started and motion is allowed) */
 .lp13.js .rv { opacity: 0; transform: translateY(14px); transition: opacity .9s cubic-bezier(.2,.7,.2,1), transform .9s cubic-bezier(.2,.7,.2,1); }

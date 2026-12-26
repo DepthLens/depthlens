@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
+import { Bar, useHandoff } from '@/components/ui/handoff';
 import { premiumIndexUrl, fundingHistoryUrl, openInterestUrl, oiHistoryUrl, parsePremium, parseFundingHistory, parseOiHistory, formatRate, payer, premium, countdown, oiChange, compactUsd, compactNum, fundingInterval, rate8h, rateYear, fundingRank, rankText, USUAL_RATE_8H, bybitTickerUrl, parseBybitTicker, oiMoves, moveRank, hourReading, OI_PERIODS, type BybitTicker, type OiMove, type FundingNow, type FundingPoint, type OiPoint, type OiPeriod } from '@/lib/derivatives-data';
 
 const OI_PERIOD_KEY = 'depthlens.oi.period';
@@ -17,6 +18,15 @@ function Card({ title, onClose, children, testId }: { title: string; onClose: ()
 const Row = ({ k, v, color }: { k: string; v: string; color?: string | undefined }) => <div className="flex justify-between gap-3 py-0.5"><span className="text-white/45">{k}</span><span className="font-mono tabular-nums" style={color ? { color } : undefined}>{v}</span></div>;
 
 const Note = ({ children }: { children: React.ReactNode }) => <p className="mt-1.5 text-[10px] leading-snug text-white/45">{children}</p>;
+/** Loading state of a card: grey bars where the big figure and the rows will be, fading out over the real ones. */
+function CardBars({ loading, rows, children }: { loading: boolean; rows: string[]; children: React.ReactNode }) {
+  const { show, leaving } = useHandoff(loading);
+  const bars = show && <div aria-hidden="true" data-testid="card-skeleton" className={leaving ? 'sk-out pointer-events-none absolute inset-x-0 top-0' : ''}><div className="sk-sheen">
+    <div className="flex items-baseline justify-between"><Bar className="font-mono text-base font-semibold">+0.0000%</Bar><Bar>Longs pay</Bar></div>
+    {rows.map(k => <div key={k} className="flex justify-between gap-3 py-0.5"><Bar>{k}</Bar><Bar className="font-mono">00,000.0</Bar></div>)}
+  </div></div>;
+  return <div className="relative">{loading ? <span role="status" className="sr-only">Loading…</span> : <div className={leaving ? 'sk-in' : ''}>{children}</div>}{bars}</div>;
+}
 /** Bybit's own numbers for the same coin; null while loading or when Bybit does not list it. */
 function useBybit(symbol: string) {
   const [d, setD] = useState<BybitTicker | null>(null);
@@ -56,7 +66,7 @@ function FundingCard({ symbol, count, onClose }: { symbol: string; count: number
   const bybit = useBybit(symbol);
   const hours = now ? fundingInterval(now.nextTime, hist, Date.now()) : null, month = hist.filter(h => h.time > Date.now() - 30 * 86_400_000), rank = now ? fundingRank(now.rate, month) : null;
   return <Card title="Funding Rate" onClose={onClose} testId="funding-panel">
-    {!now ? <div className="py-2 text-white/45">{err ? 'Funding data unavailable for this pair' : 'Loading…'}</div> : <>
+    {!now && err ? <div className="py-2 text-white/45">Funding data unavailable for this pair</div> : <CardBars loading={!now} rows={['Next payment', 'Cost per year', 'Mark price', 'Index price', 'Premium']}>{now && <>
       <div className="flex items-baseline justify-between"><span className="font-mono text-base font-semibold tabular-nums" style={{ color: tone(now.rate) }}>{formatRate(now.rate)}</span><span className="text-white/50">{payer(now.rate)}</span></div>
       <Row k="Next payment" v={`${countdown(now.nextTime - Date.now())}${hours ? ` · every ${hours}h` : ''}`}/>
       {hours && hours !== 8 && <Row k="Same as per 8h" v={formatRate(rate8h(now.rate, hours))} color={tone(now.rate)}/>}
@@ -69,7 +79,7 @@ function FundingCard({ symbol, count, onClose }: { symbol: string; count: number
       <Note>Estimate until the payment. {formatRate(USUAL_RATE_8H)} per 8h is the usual level. Funding shows crowding and cost, not where price goes next.</Note>
       {hist.length > 0 && <div className="mt-1.5 border-t border-white/10 pt-1.5"><div className="mb-0.5 text-[10px] uppercase tracking-wider text-white/40">Last {Math.min(count, hist.length)} payments</div>
         {hist.slice(0, count).map(h => <Row key={h.time} k={new Date(h.time).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} v={formatRate(h.rate)} color={tone(h.rate)}/>)}</div>}
-    </>}
+    </>}</CardBars>}
   </Card>;
 }
 
@@ -116,13 +126,13 @@ function OiCard({ symbol, onClose }: { symbol: string; onClose: () => void }) {
   const moves = oiMoves(hist), lastMove = moves.at(-1), rank = moveRank(moves), reading = hourReading(hist, period), bybit = useBybit(symbol);
   const base = symbol.replace(/USDT$/, '');
   return <Card title="Open Interest" onClose={onClose} testId="oi-panel">
-    {!current ? <div className="py-2 text-white/45">{err ? 'Open interest unavailable for this pair' : 'Loading…'}</div> : <>
+    {!current && err ? <div className="py-2 text-white/45">Open interest unavailable for this pair</div> : <CardBars loading={!current} rows={['1h change', '24h change']}>{current && <>
       <div className="flex items-baseline justify-between"><span className="font-mono text-base font-semibold tabular-nums">{compactNum(current.contracts)} {base}</span><span className="font-mono tabular-nums text-white/55">{priceRef ? compactUsd(current.contracts * priceRef) : '—'}</span></div>
       <Row k="1h change" v={pct(ch1)} color={ch1 == null ? undefined : tone(ch1)}/>
       <Row k="24h change" v={pct(ch24)} color={ch24 == null ? undefined : tone(ch24)}/>
       {reading && <Row k="1h with price" v={reading}/>}
       {bybit && Number.isFinite(bybit.contracts) && <Row k="Bybit" v={`${compactNum(bybit.contracts)} ${base}`}/>}
-    </>}
+    </>}</CardBars>}
     <div className="mt-1.5 flex gap-1">{OI_PERIODS.map(p => <button key={p} onClick={() => pick(p)} className={`h-7 flex-1 border text-[10px] ${p === period ? 'border-[var(--t-accent,#eab308)] text-white' : 'border-white/10 text-white/50 hover:text-white'}`}>{p}</button>)}</div>
     <Spark data={hist}/>
     <OiBars moves={moves}/>

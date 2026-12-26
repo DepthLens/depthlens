@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { CandlestickSeries, LineSeries, LineStyle, createSeriesMarkers, type IChartApi, type IPaneApi, type IPanePrimitive, type IPanePrimitivePaneView, type ISeriesApi, type ISeriesMarkersPluginApi, type SeriesMarker, type Time, type UTCTimestamp } from 'lightweight-charts';
 import { ChevronDown, ChevronUp } from 'lucide-react';
+import { GlideRow } from '@/components/ui/glide-row';
 import type { ProfileChart } from './VolumeProfile';
 import { CvdResetPrimitive, checkPaneAlignment } from '@/lib/cvd-pane';
 import type { Bar } from '@/lib/chart-data';
@@ -260,9 +261,9 @@ export function PricePressure({ chartRef, hostRef, symbol, minutes, settings, on
         <span><span className="text-t-muted">SIGNAL: </span><span data-pp="signal" className={tone}>—</span></span>
         {!toolDemoEnabled() && <TradeSpeed symbol={symbol}/>}
       </div>
-      <div role="tablist" aria-label="Price Pressure view" className="terminal-tabs flex gap-1 overflow-x-auto border-t border-t-border px-2 py-1">
-        {visibleTabs(mobile).map(t => <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => onChange({ ...settings, tab: t })} className={`shrink-0 rounded px-2.5 py-0.5 text-xs mobile:min-h-9 mobile:px-3 ${tab === t ? 'bg-t-accent text-t-bg' : 'text-t-muted hover:bg-t-border/50 hover:text-t-text'}`}>{t}</button>)}
-      </div>
+      <GlideRow value={tab} role="tablist" aria-label="Price Pressure view" className="terminal-tabs flex gap-1 overflow-x-auto border-t border-t-border px-2 py-1">
+        {visibleTabs(mobile).map(t => <button key={t} data-glide={t} type="button" role="tab" aria-selected={tab === t} onClick={() => onChange({ ...settings, tab: t })} className={`shrink-0 rounded px-2.5 py-0.5 text-xs mobile:min-h-9 mobile:px-3 ${tab === t ? 'bg-t-accent text-t-bg' : 'text-t-muted hover:bg-t-border/50 hover:text-t-text'}`}>{t}</button>)}
+      </GlideRow>
     </div>
   </>;
 }

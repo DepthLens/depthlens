@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { createChart, CandlestickSeries, CrosshairMode, LineStyle, type IChartApi, type UTCTimestamp } from 'lightweight-charts';
 import { ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { ChartSkeleton } from '@/components/ui/handoff';
 import { toolDemoEnabled, demoBars } from '@/lib/tool-demo';
 import { aggregate, applyLivePrice, NATIVE, historyRequestUrl, mergeOlderBars, olderHistoryRequest, reachedHistoryStart, upsertBar, type Bar } from '@/lib/chart-data';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
@@ -252,6 +253,7 @@ export function PriceChart({ symbol, minutes, theme, priceFormat, bridge, mobile
     {toolDemoEnabled()&&<span className="demo-watermark">DEMO DATA</span>}
     {historyNote&&<span role="status" data-testid="history-note" className={`pointer-events-none absolute z-10 rounded border border-t-border bg-t-panel/90 px-2 py-1 text-[11px] text-t-muted ${mobile?'left-1.5 top-14':'left-3 top-10'}`}>{historyNote==='loading'?'Loading older candles…':historyNote==='start'?'Start of available history reached':'Couldn’t load older candles · retrying'}</span>}
     <div ref={ref} className="min-h-0 w-full flex-1" aria-label={`${symbol} ${minutes} minute candlestick chart`} />
+    <ChartSkeleton loading={status==='Connecting'}/>
     {pressure&&pressureSettings&&onPressureChange&&<PricePressure chartRef={profileChartRef} hostRef={ref} symbol={symbol} minutes={minutes} settings={pressureSettings} onChange={onPressureChange} mobile={mobile} revision={chartRevision} cvd={cvd}/>}
     {whales&&whaleSettings&&<WhaleTrades chartRef={profileChartRef} hostRef={ref} source={source} symbol={symbol} spec={priceFormat} settings={whaleSettings} mobile={mobile} minutes={minutes} revision={chartRevision} feedHost={whaleFeedHost}/>}
     {cvd&&cvdSettings&&onCvdHeight&&<Cvd chartRef={profileChartRef} hostRef={ref} source={source} symbol={symbol} minutes={minutes} settings={cvdSettings} mobile={mobile} revision={chartRevision} onHeight={onCvdHeight}/>}

@@ -41,14 +41,14 @@ export function PairsSelector({ pairs, quotes, specs, labels, active, status, se
   return <div ref={root} className="relative shrink-0">
     <div className={`flex h-9 items-center overflow-hidden rounded-md transition-all duration-200 ease-out mobile:h-10 ${open ? `${mobile ? 'w-[calc(100vw-1rem)]' : 'w-60'} border border-t-accent bg-t-bg` : 'btn-accent w-[6.5rem] mobile:w-10'}`}>
       {open ? <>
-        <PairsIcon className="ml-2.5 size-4 shrink-0 text-t-accent"/>
-        <input ref={input} aria-label="Search futures pairs" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={enter} placeholder="Search pairs" className="h-full min-w-0 flex-1 bg-transparent px-2 text-sm text-t-text outline-none mobile:text-base"/>
-        <button type="button" aria-label="Close pairs" onClick={() => setOpen(false)} className="grid size-8 shrink-0 place-items-center text-t-muted hover:text-t-text"><X className="size-4"/></button>
+        <PairsIcon className="pairs-mark ml-2.5 size-4 shrink-0 text-t-accent"/>
+        <input ref={input} aria-label="Search futures pairs" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={enter} placeholder="Search pairs" className="pairs-field h-full min-w-0 flex-1 bg-transparent px-2 text-sm text-t-text outline-none mobile:text-base"/>
+        <button type="button" aria-label="Close pairs" onClick={() => setOpen(false)} className="pairs-field grid size-8 shrink-0 place-items-center text-t-muted hover:text-t-text"><X className="size-4"/></button>
       </> : <button type="button" aria-label="Open pairs" aria-expanded={false} title="Pairs ( / or Ctrl+K )" onClick={() => setOpen(true)} className="pairs-btn flex h-full w-full items-center justify-center gap-1.5 px-2 text-sm font-semibold tracking-wide">
-        <PairsIcon/>{!mobile && <>Pairs<ChevronDown className="size-3.5 opacity-70"/></>}
+        <PairsIcon className="size-4 shrink-0"/>{!mobile && <span className="pairs-title flex items-center gap-1.5">Pairs<ChevronDown className="size-3.5 opacity-70"/></span>}
       </button>}
     </div>
-    {shown && <div role="dialog" aria-label="Pairs" className={`${leaving ? 'ps-out' : 'ps-in'} absolute ${mobile ? 'right-0' : 'left-0'} top-full z-40 mt-1 flex max-h-[60vh] ${width} flex-col overflow-hidden rounded-md border border-t-border bg-t-panel shadow-2xl ${mobile ? 'h-[70vh] max-h-[70vh]' : 'h-[60vh]'}`}>
+    {shown && <div role="dialog" aria-label="Pairs" className={`${leaving ? 'om-out' : 'om-in'} absolute ${mobile ? 'right-0 origin-[calc(100%-1.25rem)_0]' : 'left-0 origin-[3.25rem_0]'} top-full z-40 mt-1 flex max-h-[60vh] ${width} flex-col overflow-hidden rounded-md border border-t-border bg-t-panel shadow-2xl ${mobile ? 'h-[70vh] max-h-[70vh]' : 'h-[60vh]'}`}>
       <div className="flex items-center justify-between px-3 py-2 text-[10px] uppercase text-t-muted"><span>USDT Futures</span><span>{pairs.length} pairs</span></div>
       <MarketList pairs={pairs} quotes={quotes} specs={specs} labels={labels} query={query} active={active} status={status} select={pick}/>
     </div>}

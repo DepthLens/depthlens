@@ -324,8 +324,8 @@ function profileOf(list: readonly Item[], rowsN: number) {
     hi,
   };
 }
-function drawVP(ctx: Ctx, w: number, h: number, t: number, M: ReturnType<typeof buildVP>) {
-  frameBg(ctx, w, h);
+/** what the chart shows at time t: pane edges, visible candles and the price scale */
+function viewVP(w: number, h: number, t: number, M: ReturnType<typeof buildVP>) {
   const ph = M.phone;
   const axW = ph ? 62 : 74,
     plotR = w - axW,
@@ -343,6 +343,16 @@ function drawVP(ctx: Ctx, w: number, h: number, t: number, M: ReturnType<typeof 
   );
   const [lo, hi] = range(list);
   const y = scaleY(lo!, hi!, top + 34, bottom, 0.06, 0.06);
+  return { ph, axW, plotR, top, bottom, sp, S, list, y };
+}
+/** the price under the cursor, or null outside the candle pane */
+function priceVP(w: number, h: number, t: number, M: ReturnType<typeof buildVP>, yy: number) {
+  const { y, top, bottom } = viewVP(w, h, t, M);
+  return yy < top || yy > bottom ? null : DL.fmtPrice(y.p(yy), 1);
+}
+function drawVP(ctx: Ctx, w: number, h: number, t: number, M: ReturnType<typeof buildVP>) {
+  frameBg(ctx, w, h);
+  const { ph, axW, plotR, top, bottom, sp, S, list, y } = viewVP(w, h, t, M);
   const prof = profileOf(list, 60);
   const last = S.forming;
   const tags = [y(last.c), y(prof.pocP), y(prof.vah), y(prof.val)];
@@ -1944,7 +1954,14 @@ export const CHARTS = {
     fps: 60,
     idleFps: 20,
   },
-  vp: { build: buildVP, draw: drawVP, mode: "loop" as const, rest: 6, fps: 30 },
+  vp: {
+    build: buildVP,
+    draw: drawVP,
+    priceAt: priceVP,
+    mode: "loop" as const,
+    rest: 6,
+    fps: 30,
+  },
   heat: { build: buildHeat, draw: drawHeat, mode: "loop" as const, rest: 74, fps: 30 },
   dom: { build: buildDom, draw: drawDom, mode: "loop" as const, rest: 3, fps: 10 },
   fp: { build: buildFP, draw: drawFP, mode: "loop" as const, rest: 7, fps: 30 },

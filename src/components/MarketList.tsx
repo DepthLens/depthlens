@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { Button } from '@/components/ui/button';
 import { formatPrice, matchesMarket, sortMarkets, type PriceSpec, type Quote } from '@/lib/market-data';
+import { Bar, useHandoff } from '@/components/ui/handoff';
 import { visibleMarketRange, MARKET_ROW_HEIGHT } from '@/lib/market-list';
 
 export function QuoteChange({ symbol, quotes }: { symbol: string; quotes: MutableRefObject<Record<string, Quote>> }) {
@@ -26,10 +27,14 @@ export const MarketList = memo(function MarketList({ pairs, quotes, specs, label
   useEffect(() => { if (ref.current) ref.current.scrollTop = 0; setViewport(v => ({ ...v, top: 0 })); }, [query]);
   const filtered = useMemo(() => sortMarkets(pairs, quotes.current).filter(p => matchesMarket(p, labels[p], query)), [pairs, quotes, labels, query, revision]);
   const range = visibleMarketRange(filtered.length, viewport.top, viewport.height);
-  return <div ref={ref} className="terminal-pairs min-h-0 flex-1 overflow-y-auto" onScroll={e => setViewport({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>
+  const { show: bars, leaving } = useHandoff(!pairs.length && status.startsWith('Loading'));
+  const list = <div ref={ref} className={`terminal-pairs min-h-0 flex-1 overflow-y-auto ${leaving ? 'sk-in' : ''}`} onScroll={e => setViewport({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>
     <div style={{ height: range.start * MARKET_ROW_HEIGHT }} aria-hidden="true"/>
     {filtered.slice(range.start, range.end).map(p => { const q = quotes.current[p]; return <Button key={p} variant="ghost" onClick={() => select(p)} aria-label={`Open ${p}`} className={`flex h-12 w-full justify-between gap-1 rounded-none border-l-2 px-3 py-2 ${active === p ? 'border-t-accent bg-t-border/35 text-t-text' : 'border-transparent text-t-text hover:bg-t-border/30'}`}><span className="min-w-0 truncate text-xs font-semibold">{p}<span className="block text-left text-[9px] mobile:text-xs font-normal text-t-muted">{labels[p] ? `${labels[p]} · Perp` : 'Perp'}</span></span><span className="min-w-0 text-right tabular-nums"><span className="block truncate text-xs">{q && specs[p] ? formatPrice(q.price, specs[p]) : '—'}</span><span className={`block text-[10px] mobile:text-xs ${q && q.change < 0 ? 'text-t-down' : 'text-t-up'}`}>{q ? `${q.change >= 0 ? '+' : ''}${q.change.toFixed(2)}%` : '—'}</span></span></Button>; })}
     <div style={{ height: (filtered.length - range.end) * MARKET_ROW_HEIGHT }} aria-hidden="true"/>
-    {!filtered.length && <p role="status" className="px-3 py-4 text-xs text-t-muted">{status || 'No matching pairs'}</p>}
+    {!filtered.length && <p role="status" className={bars ? 'sr-only' : 'px-3 py-4 text-xs text-t-muted'}>{status || 'No matching pairs'}</p>}
   </div>;
+  return <div className="relative flex min-h-0 flex-1 flex-col">{list}{bars && <div data-testid="pairs-skeleton" aria-hidden="true" className={`pointer-events-none absolute inset-0 overflow-hidden ${leaving ? 'sk-out' : ''}`}><div className="sk-sheen">
+    {['BTC/USDT', 'ETH/USDT', 'BNB/USDT', 'SOL/USDT', 'XRP/USDT', 'DOGE/USDT', 'ADA/USDT', 'LINK/USDT', 'AVAX/USDT', 'SUI/USDT', 'LTC/USDT', 'DOT/USDT'].map(p => <div key={p} className="flex h-12 items-center justify-between border-l-2 border-transparent px-3 py-2"><span><Bar className="text-xs font-semibold">{p}</Bar><br/><Bar className="text-[9px] mobile:text-xs">Perp</Bar></span><span className="text-right"><Bar className="text-xs">00,000.0</Bar><br/><Bar className="text-[10px] mobile:text-xs">+0.00%</Bar></span></div>)}
+  </div></div>}</div>;
 });

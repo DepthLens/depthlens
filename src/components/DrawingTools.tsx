@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MutableRefObject, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Crosshair, Dot, MousePointer2, Eraser, Slash, ArrowUpRight, MoveDiagonal, Minus, MoveRight, SeparatorVertical, Equal,
@@ -7,6 +7,7 @@ import {
   Settings2, Pencil, Undo2, Redo2, GripVertical, ChevronLeft, ChevronRight,
 } from 'lucide-react';
 import type { ProfileChart } from '@/components/VolumeProfile';
+import { attachHold } from '@/lib/motion';
 import type { PriceSpec } from '@/lib/market-data';
 import { DrawingPrimitive, type Handle } from '@/lib/drawing-primitive';
 import { DrawingSettingsDialog, drawingName } from '@/components/DrawingSettingsDialog';
@@ -295,7 +296,11 @@ export function DrawingTools({ chartRef, hostRef, symbol, minutes, spec, mobile,
     const x = prim.x(d.a.t) ?? 20, y = prim.y(d.a.p) ?? 20;
     setTextEdit({ x: x + host.offsetLeft, y: y + host.offsetTop, pt: d.a, kind: d.kind, id: d.id, value: d.text ?? '' });
   };
-  const clearAll = () => { if (!listRef.current.length) return; if (window.confirm(`Remove all ${listRef.current.length} drawings on ${symbol}? You can undo with Ctrl+Z.`)) { select(null); commit([]); } };
+  const removeAll = () => { if (!listRef.current.length) return; select(null); commit([]); };
+  const clearAll = () => { if (!listRef.current.length) return; if (window.confirm(`Remove all ${listRef.current.length} drawings on ${symbol}? You can undo with Ctrl+Z.`)) removeAll(); };
+  // Holding the bin until it is full removes them without the question; Ctrl+Z still brings them back.
+  const holdDone = useRef(removeAll); holdDone.current = removeAll;
+  const holdRef = useCallback((el: HTMLButtonElement | null) => { if (!el) return; return attachHold(el, () => holdDone.current()); }, []);
   const pick = (g: Group, t: ToolId) => { setPrefs({ ...prefsRef.current, groupSel: { ...prefsRef.current.groupSel, [g.id]: t } }); setTool(t); setFlyout(null); };
   const toggleFav = (t: ToolId) => { const favs = prefs.favs.includes(t) ? prefs.favs.filter(f => f !== t) : [...prefs.favs, t]; setPrefs({ ...prefs, favs }); };
   const pickAny = (t: ToolId) => setTool(tool === t && !isPointer(t) ? 'cursor' : t);
@@ -326,13 +331,13 @@ export function DrawingTools({ chartRef, hostRef, symbol, minutes, spec, mobile,
       <button type="button" title={prefs.hidden ? 'Show drawings' : 'Hide drawings'} aria-label={prefs.hidden ? 'Show drawings' : 'Hide drawings'} aria-pressed={prefs.hidden} className={btn(prefs.hidden)} onClick={() => setPrefs({ ...prefs, hidden: !prefs.hidden })}>{prefs.hidden ? <EyeOff /> : <Eye />}</button>
       <button type="button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!history.current.past.length} className={`${btn(false)} disabled:opacity-40`} onClick={undo}><Undo2 /></button>
       <button type="button" title="Redo (Ctrl+Y)" aria-label="Redo" disabled={!history.current.future.length} className={`${btn(false)} disabled:opacity-40`} onClick={redo}><Redo2 /></button>
-      <button type="button" title="Remove all drawings" aria-label="Remove all drawings" disabled={!count} className={`${btn(false)} disabled:opacity-40`} onClick={clearAll}><Trash2 /></button>
+      <button ref={holdRef} type="button" title="Remove all drawings: hold, or click to be asked" aria-label="Remove all drawings" disabled={!count} className={`${btn(false)} hold-btn disabled:opacity-40`} onClick={clearAll}><Trash2 /></button>
     </div>
   </div>;
 
   const flyGroup = flyout ? GROUPS.find(g => g.id === flyout.group) : undefined;
   const flyoutEl = flyGroup && flyout && typeof document !== 'undefined' && createPortal(
-    <div data-draw-pop role="menu" aria-label={`${flyGroup.label} tools`} className="fixed z-50 min-w-52 rounded-[4px] border border-t-border bg-t-panel py-1 text-t-text shadow-[0_12px_32px_-8px_rgb(0_0_0/0.7)] ps-in"
+    <div data-draw-pop role="menu" aria-label={`${flyGroup.label} tools`} className="fixed z-50 min-w-52 rounded-[4px] border border-t-border bg-t-panel py-1 text-t-text shadow-[0_12px_32px_-8px_rgb(0_0_0/0.7)] om-in origin-top-left"
       style={{ left: Math.min(flyout.left, window.innerWidth - 220), top: Math.min(flyout.top, window.innerHeight - flyGroup.tools.length * 34 - 30) }}>
       <div className="px-2 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wide text-t-muted">{flyGroup.label}</div>
       {flyGroup.tools.map(t => <div key={t.id} className={`flex items-center gap-1 ${tool === t.id ? 'bg-t-text/[0.10] shadow-[inset_2px_0_0_var(--t-accent)]' : 'hover:bg-t-text/[0.06]'}`}>

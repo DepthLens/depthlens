@@ -2,6 +2,7 @@
    hero replay, debounced resize and the text reveals. Framework-free port of the approved preview's page.js;
    mountLanding() starts it for one page root and returns a cleanup that stops every loop, observer and listener. */
 import { CHARTS } from "@/lib/landing13/tools";
+import { attachCrosshair } from "@/lib/motion";
 import { resetMeasure } from "@/lib/landing13/kit";
 import type { Ctx } from "@/lib/landing13/types";
 
@@ -11,6 +12,8 @@ type Mode = "story" | "loop";
 type Spec = {
   build: (w: number, h: number) => unknown;
   draw: (ctx: Ctx, w: number, h: number, t: number, model: unknown, dpr: number) => void;
+  /** price label under the cursor at height y; charts without it have no crosshair */
+  priceAt?: (w: number, h: number, t: number, model: unknown, y: number) => string | null;
   mode: Mode;
   end?: number;
   rest: number;
@@ -20,6 +23,7 @@ type Spec = {
 function spec<M>(s: {
   build: (w: number, h: number) => M;
   draw: (ctx: Ctx, w: number, h: number, t: number, model: M, dpr: number) => void;
+  priceAt?: (w: number, h: number, t: number, model: M, y: number) => string | null;
   mode: Mode;
   end?: number;
   rest: number;
@@ -54,6 +58,7 @@ type Chart = {
   leftView: boolean;
   t: number;
   lastDraw: number;
+  cross: ReturnType<typeof attachCrosshair> | null;
 };
 
 export type MountOptions = {
@@ -92,6 +97,7 @@ export function mountLanding(root: HTMLElement, opts: MountOptions = {}): () => 
       leftView: false,
       t: s.mode === "loop" ? s.rest : 0, // loops start from their composed rest frame
       lastDraw: 0,
+      cross: null,
     });
   }
 
@@ -118,9 +124,22 @@ export function mountLanding(root: HTMLElement, opts: MountOptions = {}): () => 
     const ctx = c.ctx;
     ctx.setTransform(c.dpr, 0, 0, c.dpr, 0, 0);
     c.spec.draw(ctx, c.w, c.h, t, c.model, c.dpr);
+    c.cross?.refresh();
   }
 
   const currentT = (c: Chart) => (reduce ? c.spec.rest : c.t);
+
+  // crosshair with a price label that leans with the cursor's speed, on the charts that can name a price
+  for (const c of charts) {
+    const priceAt = c.spec.priceAt;
+    const fig = c.cv.parentElement;
+    if (!priceAt || !fig) continue;
+    c.cross = attachCrosshair(
+      fig,
+      (y) => (c.model ? priceAt(c.w, c.h, currentT(c), c.model, y) : null),
+      () => reduce,
+    );
+  }
 
   function resizeAll() {
     for (const c of charts) if (size(c)) paint(c, currentT(c));
@@ -266,6 +285,7 @@ export function mountLanding(root: HTMLElement, opts: MountOptions = {}): () => 
     raf = 0;
     clearTimeout(rt);
     for (const o of observers) o.disconnect();
+    for (const c of charts) c.cross?.stop();
     doc.removeEventListener("visibilitychange", onVisibility);
     if (mq.removeEventListener) mq.removeEventListener("change", onReduce);
     else if (mq.removeListener) mq.removeListener(onReduce);
