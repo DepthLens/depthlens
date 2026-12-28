@@ -1,6 +1,6 @@
 // Browser-safe rules for the candles drawn over the heatmap: which interval fits the screen and how the
 // heatmap's own columns (one per second, or recorded steps) become OHLC candles. No sockets, no canvas, no React.
-import type { Column } from './heatmap-data';
+import type { Column, HistoryBar } from './heatmap-data';
 
 /** Intervals offered in Edit, in seconds. 0 = Auto (the smallest one that still has room for a body). */
 export const HEAT_CANDLE_SECS = [0, 5, 15, 30, 60, 300] as const;
@@ -22,10 +22,18 @@ export function candleSeconds(picked: number, colW: number, stepMs: number): num
   return STEPS.find(s => s >= picked && fits(s)) ?? STEPS[STEPS.length - 1]!;
 }
 
+/** Auto keeps a candle about as wide as a chart's own; while exchange minutes are on screen nothing shorter than a minute is real. */
+export const CANDLE_PITCH_PX = 8;
+export function heatCandleSeconds(picked: number, colW: number, stepMs: number, history: boolean): number {
+  const pxPerSec = colW / (stepMs / 1000), least = Math.max(stepMs / 1000 * MIN_COLS, history ? 60 : 0);
+  const room = picked > 0 ? 3 : CANDLE_PITCH_PX;
+  return STEPS.find(s => s >= Math.max(picked, least) && s * pxPerSec >= room) ?? STEPS[STEPS.length - 1]!;
+}
+
 /** OHLC from the per-second prices and the executed trade prices. Gaps and empty slots never invent a price. */
 export function heatCandles(cols: readonly Column[], from: number, seconds: number): HeatCandle[] {
   const span = seconds * 1000, out: HeatCandle[] = [];
-  let cur: HeatCandle | null = null;
+  let cur: HeatCandle | null = null, seen: HistoryBar | null = null;
   const add = (p: number) => {
     if (!cur) return;
     if (Number.isNaN(cur.open)) { cur.open = cur.high = cur.low = cur.close = p; return; }
@@ -39,6 +47,8 @@ export function heatCandles(cols: readonly Column[], from: number, seconds: numb
     const start = Math.floor(col.time / span) * span;
     if (!cur || cur.start !== start) { cur = { start, first: i, last: i, open: NaN, high: NaN, low: NaN, close: NaN }; out.push(cur); }
     cur.last = i;
+    // A finished exchange minute brings its own open, high, low and close; the seconds inside it add nothing real.
+    if (col.bar) { if (col.bar !== seen) { seen = col.bar; add(seen.open); add(seen.high); add(seen.low); add(seen.close); } if (col.priceOnly) continue; }
     if (col.pricePath?.length) { for (const p of col.pricePath) if (Number.isFinite(p)) add(p); }
     add(col.price);
     // Trades in a column have no order, so they only stretch the wick; open and close come from the prices.

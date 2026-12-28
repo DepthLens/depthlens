@@ -1,7 +1,9 @@
 // Browser-safe heatmap buffer: one order book snapshot column per second, typed arrays, 60 minutes max.
 export type TradeSide = 'Buy' | 'Sell';
 export type HeatTrade = { buy: number; sell: number; count?: number; price?: number; buyCoin?: number; sellCoin?: number };
-export type Column = { time: number; origin: number; data: Float32Array; trades: Map<number, HeatTrade>; price: number; gap: boolean; priceOnly?: boolean; empty?: boolean; pricePath?: number[]; recorded?: boolean };
+/** One finished exchange candle (1 minute). Seconds before the page opened share it, so their candles have the real open, high, low and close. */
+export type HistoryBar = { start: number; open: number; high: number; low: number; close: number; volume: number; buy: number | null };
+export type Column = { time: number; origin: number; data: Float32Array; trades: Map<number, HeatTrade>; price: number; gap: boolean; priceOnly?: boolean; empty?: boolean; pricePath?: number[]; recorded?: boolean; bar?: HistoryBar };
 export const COLUMN_MS = 1000;
 export const MAX_COLUMNS = 3600; // 60 minutes of one-second columns
 export const ROWS = 1024; // buckets per column, centered on the price at sample time
@@ -40,16 +42,21 @@ export type HeatPaletteId = typeof HEAT_PALETTE_IDS[number];
 export const HEAT_PALETTE_NAME: Record<HeatPaletteId, string> = { bookmap: 'Red = largest', classic: 'White = largest', literal: 'Red, yellow, black, white' };
 const PALETTES: Record<HeatPaletteId, [number, [number, number, number]][]> = {
   classic: STOPS,
-  // Dark navy → blue → yellow → orange → red (the order Bookmap's default colours use).
+  // Near-black slate → deep teal → teal blue → grey → olive yellow → orange brown → red → deep red.
   bookmap: [
-    [0, [8, 14, 24]],
-    [0.16, [11, 30, 66]],
-    [0.34, [18, 66, 142]],
-    [0.5, [30, 122, 208]],
-    [0.62, [96, 184, 214]],
-    [0.73, [255, 222, 50]],
-    [0.86, [255, 142, 0]],
-    [1, [255, 26, 26]],
+    [0, [22, 28, 31]],
+    [0.05, [22, 37, 44]],
+    [0.25, [22, 67, 91]],
+    [0.45, [22, 97, 136]],
+    [0.6, [134, 147, 153]],
+    [0.65, [153, 156, 125]],
+    [0.7, [157, 160, 75]],
+    [0.75, [161, 164, 33]],
+    [0.8, [162, 145, 33]],
+    [0.85, [162, 118, 33]],
+    [0.9, [162, 73, 33]],
+    [0.95, [162, 30, 33]],
+    [1, [122, 30, 33]],
   ],
   // Largest red, then yellow, then black, smallest white.
   literal: [
@@ -93,14 +100,18 @@ export class HeatmapBuffer {
     this.pending=rebin(this.pending);
     for (const col of this.cols) {
       const origin=Math.floor(col.price/bucket)-ROWS/2,data=new Float32Array(col.data.length?ROWS:0);
-      for(let i=0;i<col.data.length;i++){const value=col.data[i]??0,target=Math.floor((col.origin+i+.5)*old/bucket)-origin;if(target>=0&&target<data.length)data[target]=(data[target]??0)+value;}
+      // Finer rows than before: an old row's size is shared evenly by the rows it covered, so no empty stripes appear.
+      const parts=Math.max(1,Math.round(old/bucket));
+      if(parts>1)for(let i=0;i<col.data.length;i++){const value=(col.data[i]??0)/parts;if(!value)continue;for(let j=0;j<parts;j++){const target=Math.floor((col.origin+i+(j+.5)/parts)*old/bucket)-origin;if(target>=0&&target<data.length)data[target]=(data[target]??0)+value;}}
+      else for(let i=0;i<col.data.length;i++){const value=col.data[i]??0,target=Math.floor((col.origin+i+.5)*old/bucket)-origin;if(target>=0&&target<data.length)data[target]=(data[target]??0)+value;}
       col.trades=rebin(col.trades);col.origin=origin;col.data=data;
     }
     this.bucket = bucket;
   }
   // Drop every column (used only when a broken saved row size is recalibrated).
   clear() { this.cols = []; this.pending = new Map(); this.pendingPrice = NaN; }
-  index(price: number) { return Math.floor(price / this.bucket); }
+  /** The nudge keeps round prices in their own row: 3612.15 / .05 comes out a hair under 72243. */
+  index(price: number) { return Math.floor(price / this.bucket + 1e-6); }
   trade(price: number, size: number, side: TradeSide | undefined, count = 1) {
     if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(size) || size <= 0) return;
     const i = this.index(price);
@@ -141,6 +152,15 @@ export class HeatmapBuffer {
     const fresh = older.filter(c => !seen.has(c.time));
     this.cols = [...fresh, ...this.cols].sort((a, b) => a.time - b.time);
     if (this.cols.length > MAX_COLUMNS) this.cols.splice(0, this.cols.length - MAX_COLUMNS);
+  }
+  // Price history for seconds this browser never saw: seconds with a real book column keep it, older price-only ones are replaced.
+  fill(history: Column[]) {
+    const sec = (t: number) => Math.floor(t / COLUMN_MS), real = new Set<number>(), had = new Map<number, Column>();
+    for (const c of this.cols) if (c.priceOnly) had.set(sec(c.time), c); else if (!c.gap) real.add(sec(c.time));
+    const fresh = history.filter(c => !real.has(sec(c.time))), covered = new Set(fresh.map(c => sec(c.time)));
+    for (const c of fresh) { const old = had.get(sec(c.time)); if (!c.trades.size && old?.trades.size) c.trades = old.trades; }
+    this.cols = this.cols.filter(c => !c.priceOnly || !covered.has(sec(c.time)));
+    this.merge(fresh);
   }
   get columns(): readonly Column[] { return this.cols; }
   // Liquidity at an absolute bucket index for one column.

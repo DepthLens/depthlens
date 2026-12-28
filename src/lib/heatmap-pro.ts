@@ -5,19 +5,22 @@ import { HEAT_CANDLE_SECS } from './heatmap-candles';
 import { REST_TIMES } from './heatmap-rest';
 
 export type ProSettings = {
-  palette: HeatPaletteId; contrast: number; candles: boolean; candleSec: number;
+  look: number; palette: HeatPaletteId; contrast: number; soft: boolean; candles: boolean; candleSec: number;
   lowCut: number; highCut: number; minRow: number; restSec: number; autoFit: boolean;
   ladder: boolean; svp: boolean; tape: boolean; tapeMin: number; tapeBig: number;
   volume: boolean; cvd: boolean; imbalance: boolean; panelH: number; cvdSession: boolean; imbPct: number;
   pulled: boolean; iceberg: boolean; absorption: boolean; bubbleText: number;
 };
+/** Raised when the heatmap's standard look changes, so a browser that saved the older look gets the new one once. */
+export const HEATMAP_LOOK = 2;
 export const DEFAULT_PRO: ProSettings = {
-  palette: 'bookmap', contrast: 1, candles: false, candleSec: 0,
+  look: HEATMAP_LOOK, palette: 'bookmap', contrast: 1, soft: true, candles: true, candleSec: 0,
   lowCut: 5, highCut: 99.5, minRow: 0, restSec: 0, autoFit: true,
   ladder: true, svp: true, tape: false, tapeMin: 0, tapeBig: 100000,
-  volume: true, cvd: true, imbalance: true, panelH: 150, cvdSession: true, imbPct: 0.1,
-  pulled: true, iceberg: true, absorption: true, bubbleText: 250000,
+  volume: true, cvd: false, imbalance: false, panelH: 150, cvdSession: true, imbPct: 0.1,
+  pulled: false, iceberg: false, absorption: false, bubbleText: 250000,
 };
+const LOOK_KEYS = ['palette', 'contrast', 'soft', 'candles', 'candleSec', 'lowCut', 'highCut', 'autoFit', 'ladder', 'svp', 'volume', 'cvd', 'imbalance', 'pulled', 'iceberg', 'absorption'] as const;
 export const HEATMAP_PRO_KEY = 'depthlens.heatmap.pro';
 export const IMB_PCTS = [0.05, 0.1, 0.25, 0.5] as const;
 export const DEPTH_NOTE = 'Depth is limited to what the exchange provides (about 1000 price levels on Binance). Markers show order-book behaviour; they are context, not signals.';
@@ -31,6 +34,8 @@ export function restoreProSettings(raw: string | null): ProSettings {
       const d = DEFAULT_PRO[k], x = v[k];
       if (typeof x === typeof d && (typeof x !== 'number' || Number.isFinite(x))) (out as Record<string, unknown>)[k] = x;
     }
+    if (v.look !== HEATMAP_LOOK) for (const k of LOOK_KEYS) (out as Record<string, unknown>)[k] = DEFAULT_PRO[k];
+    out.look = HEATMAP_LOOK;
     if (!HEAT_PALETTE_IDS.includes(out.palette)) out.palette = DEFAULT_PRO.palette;
     if (!(HEAT_CANDLE_SECS as readonly number[]).includes(out.candleSec)) out.candleSec = DEFAULT_PRO.candleSec;
     if (!(REST_TIMES as readonly number[]).includes(out.restSec)) out.restSec = DEFAULT_PRO.restSec;
@@ -55,6 +60,36 @@ export function scalePos(value: number, lo: number, hi: number, contrast: number
   const t = clamp((Math.log1p(value) - Math.log1p(lo)) / Math.max(1e-9, Math.log1p(hi) - Math.log1p(lo)), 0, 1);
   // Gamma > 1 keeps ordinary depth dark blue; only the heavy tail (walls) reaches yellow/red/white.
   return Math.pow(t, HEAT_GAMMA / clamp(contrast, 0.2, 3));
+}
+
+// The usual resting size sits in the calm part of the scale whatever the pair's sizes are: the gamma is picked so the
+// median visible row lands on MID_TONE. Returned as the contrast to hand to scalePos, with the trader's own on top.
+export const MID_TONE = .24;
+export function balancedContrast(values: number[], lo: number, hi: number, contrast: number): number {
+  const span = Math.log1p(hi) - Math.log1p(lo);
+  if (!values.length || !(span > 0)) return contrast;
+  const t = (Math.log1p(percentile(values, 50)) - Math.log1p(lo)) / span;
+  if (!(t > .02) || !(t < .98)) return contrast;
+  return clamp(clamp(HEAT_GAMMA * Math.log(t) / Math.log(MID_TONE), .5, 3) * contrast, .2, 3);
+}
+
+export type VolumeBar = { start: number; first: number; last: number; buy: number; sell: number; total: number };
+/** Traded volume per candle time on the heatmap's own columns; minutes from before the page opened use the exchange's own totals. */
+export function volumeBars(cols: readonly Column[], from: number, seconds: number): VolumeBar[] {
+  const span = seconds * 1000, out: VolumeBar[] = [], used = new Set<number>(); let cur: VolumeBar | null = null;
+  for (let i = Math.max(0, from); i < cols.length; i++) {
+    const c = cols[i]; if (!c || c.empty || c.gap) continue;
+    const start = Math.floor(c.time / span) * span;
+    if (!cur || cur.start !== start) { cur = { start, first: i, last: i, buy: 0, sell: 0, total: 0 }; out.push(cur); }
+    cur.last = i;
+    if (c.bar && c.bar.volume > 0) {
+      if (used.has(c.bar.start)) continue;
+      used.add(c.bar.start);
+      const buy = c.bar.buy ?? (c.bar.close >= c.bar.open ? c.bar.volume : 0);
+      cur.buy += buy; cur.sell += Math.max(0, c.bar.volume - buy); cur.total += c.bar.volume;
+    } else for (const t of c.trades.values()) { cur.buy += t.buy; cur.sell += t.sell; cur.total += t.buy + t.sell; }
+  }
+  return out;
 }
 
 export type ColumnFlow = { time: number; buy: number; sell: number; cvd: number; imbalance: number | null; empty: boolean };
@@ -84,16 +119,16 @@ export function bookImbalance(c: Column, bucket: number, imbPct: number): number
 }
 
 // Session volume profile (from 00:00 UTC) over the given columns, keyed by absolute bucket index.
-export function sessionProfile(cols: readonly Column[], bucket: number, now: number): { bins: Map<number, number>; poc: number | null; from: number | null } {
-  const start = Math.floor(now / 86400000) * 86400000, bins = new Map<number, number>();
+export function sessionProfile(cols: readonly Column[], bucket: number, now: number): { bins: Map<number, number>; buys: Map<number, number>; poc: number | null; from: number | null } {
+  const start = Math.floor(now / 86400000) * 86400000, bins = new Map<number, number>(), buys = new Map<number, number>();
   let from: number | null = null;
   for (const c of cols) {
     if (c.time < start || c.gap) continue;
-    for (const [i, t] of c.trades) { const v = t.buy + t.sell; if (v > 0) { const k = Math.floor((t.price ?? (i + .5) * bucket) / bucket); bins.set(k, (bins.get(k) ?? 0) + v); from ??= c.time; } }
+    for (const [i, t] of c.trades) { const v = t.buy + t.sell; if (v > 0) { const k = Math.floor((t.price ?? (i + .5) * bucket) / bucket); bins.set(k, (bins.get(k) ?? 0) + v); buys.set(k, (buys.get(k) ?? 0) + t.buy); from ??= c.time; } }
   }
   let poc: number | null = null, best = 0;
   for (const [k, v] of bins) if (v > best) { best = v; poc = k; }
-  return { bins, poc, from };
+  return { bins, buys, poc, from };
 }
 
 // Ladder sides for one book column: below the column's price = bids, above = asks.

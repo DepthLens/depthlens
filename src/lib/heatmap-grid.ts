@@ -1,0 +1,122 @@
+// Browser-safe screen grid for the heatmap: the chosen time window always fills the plot, whatever its length.
+// Second-by-second columns are joined into evenly spaced time slots (at least one screen pixel each), and the
+// price rows are joined until each one is thick enough to read. No sockets, no canvas, no React.
+import { ROWS, type Column, type HeatTrade } from './heatmap-data';
+import { niceStep } from './tool-layout';
+
+export const SLOT_MIN_PX = 1; // a slot never gets thinner than this
+export const ROW_MIN_PX = 3; // nor a price row
+const SLOT_SECS = [1, 2, 3, 5, 10, 15, 20, 30, 60, 120, 300, 600, 900, 1800, 3600];
+
+/** Seconds per slot: the finest step (a multiple of what the data has) that still gives every slot SLOT_MIN_PX. */
+export function slotSeconds(windowMin: number, width: number, base = 1): number {
+  const total = windowMin * 60, w = Math.max(1, width);
+  const list = SLOT_SECS.filter(s => s >= base && s % base === 0);
+  return list.find(s => w / (total / s) >= SLOT_MIN_PX) ?? list[list.length - 1] ?? base;
+}
+
+const isBook = (c: Column) => !c.gap && !c.priceOnly && !c.empty && c.data.length > 0;
+
+/** One slot from the columns inside it: mean book, all trades, every price in order. */
+export function joinColumns(part: readonly Column[], time: number, bucket: number): Column {
+  const only = part[0]!;
+  if (part.length === 1) return only.time === time ? only : { ...only, time };
+  const last = part[part.length - 1]!, books = part.filter(isBook), priced = part.filter(c => !c.gap && !c.empty && Number.isFinite(c.price));
+  const price = (priced[priced.length - 1] ?? last).price;
+  let origin = last.origin, data: Float32Array = last.data;
+  if (books.length) {
+    origin = Math.floor(books[books.length - 1]!.price / bucket) - ROWS / 2; data = new Float32Array(ROWS);
+    for (const b of books) { const shift = b.origin - origin, from = Math.max(0, -shift), to = Math.min(b.data.length, ROWS - shift); for (let i = from; i < to; i++) data[i + shift]! += b.data[i]!; }
+    if (books.length > 1) for (let i = 0; i < ROWS; i++) data[i]! /= books.length;
+  }
+  const trades = new Map<number, HeatTrade>();
+  for (const c of part) for (const [k, t] of c.trades) {
+    const cur = trades.get(k);
+    if (!cur) { trades.set(k, { ...t }); continue; }
+    const a = cur.buy + cur.sell, b = t.buy + t.sell, mid = (k + .5) * bucket;
+    if (a + b > 0) cur.price = ((cur.price ?? mid) * a + (t.price ?? mid) * b) / (a + b);
+    cur.buy += t.buy; cur.sell += t.sell; cur.count = (cur.count ?? 0) + (t.count ?? 0);
+    cur.buyCoin = (cur.buyCoin ?? 0) + (t.buyCoin ?? 0); cur.sellCoin = (cur.sellCoin ?? 0) + (t.sellCoin ?? 0);
+  }
+  const pricePath: number[] = [];
+  for (const c of priced) if (c.pricePath?.length) pricePath.push(...c.pricePath); else pricePath.push(c.price);
+  const bar = part.find(c => c.bar)?.bar;
+  const out: Column = { time, origin, data, trades, price, gap: !books.length && !priced.length && part.some(c => c.gap), pricePath };
+  if (!books.length && priced.length) out.priceOnly = true;
+  if (part.every(c => c.empty)) out.empty = true;
+  if (part.some(c => c.recorded)) out.recorded = true;
+  if (bar) out.bar = bar;
+  return out;
+}
+
+const NO_DATA = new Float32Array(0);
+type Slot = { n: number; first: number; last: number; trades: number; books: number; col: Column };
+
+/** Keeps finished slots, so a new second only rebuilds the slot it falls in. */
+export class SlotGrid {
+  private slots = new Map<number, Slot>();
+  private key = '';
+  /** `count` slots ending with slot number `endSlot`; times nothing is known for come back as `empty`. */
+  build(raw: readonly Column[], endSlot: number, count: number, stepMs: number, bucket: number): Column[] {
+    const key = `${stepMs}:${bucket}`;
+    if (key !== this.key) { this.slots.clear(); this.key = key; }
+    const first = endSlot - count + 1, out: Column[] = new Array(count);
+    for (const k of this.slots.keys()) if (k < first || k > endSlot) this.slots.delete(k);
+    let i = 0;
+    while (i < raw.length && Math.floor(raw[i]!.time / stepMs) < first) i++;
+    let prev: Column | null = null;
+    for (let s = first; s <= endSlot; s++) {
+      const from = i; let trades = 0, books = 0;
+      while (i < raw.length && Math.floor(raw[i]!.time / stepMs) <= s) { trades += raw[i]!.trades.size; if (isBook(raw[i]!)) books++; i++; }
+      let col: Column;
+      if (i === from) {
+        // The one-second timer sometimes skips a beat; one missing slot between two book columns keeps the book it had.
+        const next = raw[i], jitter = stepMs <= 2000 && prev && isBook(prev) && next && isBook(next) && Math.floor(next.time / stepMs) === s + 1;
+        col = jitter ? { ...prev!, time: s * stepMs, trades: new Map(), pricePath: undefined } as unknown as Column : { time: s * stepMs, origin: 0, data: NO_DATA, trades: new Map(), price: NaN, gap: false, empty: true };
+      } else {
+        const a = raw[from]!.time, b = raw[i - 1]!.time, n = i - from, hit = this.slots.get(s);
+        if (hit && hit.n === n && hit.first === a && hit.last === b && hit.trades === trades && hit.books === books) col = hit.col;
+        else { col = joinColumns(raw.slice(from, i), s * stepMs, bucket); this.slots.set(s, { n, first: a, last: b, trades, books, col }); }
+      }
+      out[s - first] = prev = col;
+    }
+    return out;
+  }
+  clear() { this.slots.clear(); this.key = ''; }
+}
+
+/** Rows per screen row: 1, 2, 5, 10 … times the picked grouping, until a row is at least ROW_MIN_PX tall. */
+export function rowGrouping(band: number, bucket: number, height: number, picked = 1): number {
+  const most = Math.max(20, height / ROW_MIN_PX), need = band / (bucket * picked) / most;
+  if (!(need > 1)) return picked;
+  const nice = niceStep(need) < need * .999 ? niceStep(need * 1.6) : niceStep(need);
+  return picked * Math.max(1, Math.round(nice));
+}
+
+export type PriceView = { center: number; band: number };
+export const FIT_FILL = .62; // the price movement fills about this much of the height
+export const FIT_MIN_PCT = .0011; // never closer than this share of the price, so quiet minutes stay calm
+
+/** Highest and lowest price on screen, including the wicks of history candles. */
+export function priceExtent(cols: readonly Column[]): { lo: number; hi: number } | null {
+  let lo = Infinity, hi = -Infinity;
+  const take = (p: number) => { if (p > 0 && Number.isFinite(p)) { if (p < lo) lo = p; if (p > hi) hi = p; } };
+  for (const c of cols) { if (c.gap || c.empty) continue; if (c.bar) { take(c.bar.low); take(c.bar.high); } take(c.price); if (c.pricePath) for (const p of c.pricePath) take(p); }
+  return hi >= lo ? { lo, hi } : null;
+}
+
+/** The range the automatic fit wants: price movement in the middle, far walls left to zooming out or dragging. */
+export function fitPriceView(extent: { lo: number; hi: number }, price: number, bucket: number, depthSpan: number): PriceView {
+  const lo = Math.min(extent.lo, price), hi = Math.max(extent.hi, price);
+  const least = Math.max(price * FIT_MIN_PCT, bucket * 40), most = Math.max(least, depthSpan * 1.15);
+  const band = Math.max(least, Math.min(Math.max(most, (hi - lo) * 1.15), (hi - lo) / FIT_FILL));
+  return { center: (lo + hi) / 2, band };
+}
+
+/** Keep the current range until it is clearly wrong, so the picture does not breathe with every tick. */
+export function steadyPriceView(current: PriceView, wanted: PriceView, extent: { lo: number; hi: number }, price: number): PriceView {
+  if (!Number.isFinite(current.center) || !(current.band > 0)) return wanted;
+  const ratio = wanted.band / current.band, top = current.center + current.band / 2, bottom = top - current.band, edge = current.band * .08;
+  const inside = Math.max(extent.hi, price) <= top - edge && Math.min(extent.lo, price) >= bottom + edge;
+  return inside && ratio > .72 && ratio < 1.3 ? current : wanted;
+}

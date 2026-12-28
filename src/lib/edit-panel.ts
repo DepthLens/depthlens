@@ -2,7 +2,7 @@
 import { TOOL_GROUPS } from '@/lib/tools-panel';
 
 /** Heatmap view options that used to sit in the row above the heatmap (contrast is saved with the colours, the rest is not). */
-export const HEATMAP_VIEW_DEFAULT = { intensity: 1, windowMin: 15, grouping: 1, minBubble: 10000, bubblesOn: true } as const;
+export const HEATMAP_VIEW_DEFAULT = { intensity: 1, windowMin: 60, grouping: 1, minBubble: 10000, bubblesOn: true } as const;
 
 /** Layout-only fields (pane sizes, collapsed strips) that a settings reset leaves alone. */
 export const LAYOUT_KEYS: Record<string, readonly string[]> = {

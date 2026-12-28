@@ -8,6 +8,11 @@ export function depthRowSize(span: number, tick: number) {
   const validTick = tick > 0 ? tick : .01;
   return Math.max(validTick, Math.round(niceStep(span / 150) / validTick) * validTick);
 }
+// Heatmap storage rows: fine enough that the narrow range around the price still has many rows, and all of `span` fits one column.
+export function heatRowSize(span: number, tick: number) {
+  const validTick = tick > 0 ? tick : .01, step = niceStep(span / 700);
+  return Math.max(validTick, Math.round((step * 1024 < span * 1.1 ? niceStep(step * 2) : step) / validTick) * validTick);
+}
 export function profileRowSize(span: number, tick: number, target = 60, previous = 0) {
   const ideal = span / target;
   if (previous > 0 && Math.abs(ideal / previous - 1) <= .4) return previous;

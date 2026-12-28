@@ -1,9 +1,9 @@
 // Module-level heatmap history store. Buffers live here, keyed by source:symbol, so
 // window/grouping/intensity changes, tool toggles, tab switches and remounts never
 // clear history. Only a source change clears everything. Persisted to IndexedDB.
-import { HeatmapBuffer, COLUMN_MS, MAX_COLUMNS, type Column, type HeatTrade } from './heatmap-data';
+import { HeatmapBuffer, COLUMN_MS, MAX_COLUMNS, type Column, type HeatTrade, type HistoryBar } from './heatmap-data';
 import { loadHeatmapBuffer, saveHeatmapBuffer } from './heatmap-persist';
-import { depthRowSize } from './tool-layout';
+import { depthRowSize, heatRowSize } from './tool-layout';
 
 export type HeatSource = 'binance' | 'bybit' | 'poll';
 
@@ -88,8 +88,18 @@ export function dropInsaneCalibration(entry: Entry, price: number, symbol = ''):
 export function calibrateHeatmap(source: HeatSource, symbol: string, entry: Entry, depthSpan: number, tick: number) {
   if (!entry.restored || entry.calibrated || !(depthSpan > 0)) return;
   depthSpan = heatDepthSpan(symbol, depthSpan);
-  entry.depthSpan = depthSpan; entry.buffer.configureBucket(depthRowSize(depthSpan, tick)); entry.calibrated = true;
+  entry.depthSpan = depthSpan; entry.buffer.configureBucket(symbol === 'BTCUSDT' ? depthRowSize(depthSpan, tick) : heatRowSize(depthSpan, tick)); entry.calibrated = true;
   void saveHeatmapBuffer(key(source, symbol), entry.buffer.bucket, entry.buffer.columns, true, depthSpan);
+}
+
+// Rows saved by an older version were too thick to read a narrow price range; the history is kept and split into finer rows.
+export function refineHeatmapRows(source: HeatSource, symbol: string, entry: Entry, tick: number): boolean {
+  if (!entry.calibrated || symbol === 'BTCUSDT' || !(entry.depthSpan > 0)) return false;
+  const want = heatRowSize(entry.depthSpan, tick);
+  if (entry.buffer.bucket <= want * 1.01) return false;
+  entry.buffer.configureBucket(want);
+  void saveHeatmapBuffer(key(source, symbol), want, entry.buffer.columns, true, entry.depthSpan);
+  return true;
 }
 
 type RawTrade = { time: number; price: number; size: number; side: 'Buy' | 'Sell'; count?: number };
@@ -104,7 +114,19 @@ async function fetchJson(url: string): Promise<any | null> {
   } catch { return null; }
 }
 
-// Backfill the last 60 minutes: 1m klines for the price line, recent trades for bubbles.
+const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+/** Binance kline row: [open time, open, high, low, close, volume, close time, quote volume, trades, taker buy volume, taker buy quote volume, …]. */
+export const binanceBar = (k: unknown[]): HistoryBar => ({ start: num(k[0]), open: num(k[1]), high: num(k[2]), low: num(k[3]), close: num(k[4]), volume: num(k[7]), buy: k[10] === undefined ? null : num(k[10]) });
+/** Bybit kline row: [start, open, high, low, close, volume, turnover]; it has no buy/sell split. */
+export const bybitBar = (k: unknown[]): HistoryBar => ({ start: num(k[0]), open: num(k[1]), high: num(k[2]), low: num(k[3]), close: num(k[4]), volume: num(k[6]), buy: null });
+/** Price at second `s` of a finished minute, along open → nearer extreme → other extreme → close (only the four real prices are known). */
+export function barPrice(b: HistoryBar, s: number): number {
+  const pts = b.close >= b.open ? [b.open, b.low, b.high, b.close] : [b.open, b.high, b.low, b.close];
+  const x = Math.min(2.9999, Math.max(0, s / 59 * 3)), i = Math.floor(x);
+  return pts[i]! + (pts[i + 1]! - pts[i]!) * (x - i);
+}
+
+// Backfill the last 60 minutes: 1m candles for price history, the newest trades for bubbles.
 export async function backfill(source: HeatSource, symbol: string, buffer: HeatmapBuffer): Promise<void> {
   if (source === 'poll') return;
   const k = key(source, symbol);
@@ -113,38 +135,45 @@ export async function backfill(source: HeatSource, symbol: string, buffer: Heatm
   lastBackfill.set(k, Date.now());
 
   const now = Date.now();
-  const from = now - RESTORE_MAX_AGE;
+  const from = Math.floor((now - RESTORE_MAX_AGE) / 60000) * 60000;
   const columns: Column[] = [];
 
-  // Price line from 1m klines: one price-only column per second, priced at the minute close.
-  const klines: { time: number; close: number }[] = [];
+  let bars: HistoryBar[] = [];
   if (source === 'binance') {
-    const data = await fetchJson(`https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${from}&limit=60`);
-    if (Array.isArray(data)) for (const k of data) klines.push({ time: Number(k[0]), close: Number(k[4]) });
+    const data = await fetchJson(`https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${from}&limit=61`);
+    if (Array.isArray(data)) bars = data.map(binanceBar);
   } else {
-    const data = await fetchJson(`https://api.bybit.com/v5/market/kline?category=linear&symbol=${symbol}&interval=1&start=${from}&limit=60`);
+    const data = await fetchJson(`https://api.bybit.com/v5/market/kline?category=linear&symbol=${symbol}&interval=1&start=${from}&limit=61`);
     const list = data?.result?.list;
-    if (Array.isArray(list)) for (const k of list) klines.push({ time: Number(k[0]), close: Number(k[4]) });
-    klines.sort((a, b) => a.time - b.time);
+    if (Array.isArray(list)) bars = list.map(bybitBar);
   }
+  bars = bars.filter(b => b.open > 0 && b.high >= b.low && b.low > 0 && b.close > 0).sort((a, b) => a.start - b.start);
+  addHistory(buffer, bars, new Map(), now, from, columns);
+  buffer.fill(columns);
 
-  // Trade bubbles from recent aggregate trades.
+  // Trade bubbles, newest first: on a busy pair ten requests reach back only a few minutes, and those minutes matter most.
   const trades: RawTrade[] = [];
   if (source === 'binance') {
-    let start = from;
+    let before: number | null = null;
     for (let i = 0; i < 10; i++) { // maximum 10 requests
-      const data = await fetchJson(`https://fapi.binance.com/fapi/v1/aggTrades?symbol=${symbol}&startTime=${start}&endTime=${now}&limit=1000`);
+      const data = await fetchJson(`https://fapi.binance.com/fapi/v1/aggTrades?symbol=${symbol}&limit=1000${before === null ? '' : `&fromId=${Math.max(0, before - 1000)}`}`);
       if (!Array.isArray(data) || !data.length) break;
-      for (const t of data) trades.push({ time: Number(t.T), price: Number(t.p), size: Number(t.q), side: t.m ? 'Sell' : 'Buy', count: Math.max(1, Number(t.l) - Number(t.f) + 1) || 1 });
-      const lastT = Number(data[data.length - 1].T);
-      if (data.length < 1000 || lastT >= now - 1000) break;
-      start = lastT + 1;
+      let oldest = Infinity;
+      for (const t of data) {
+        const id = Number(t.a);
+        if (before !== null && id >= before) continue;
+        oldest = Math.min(oldest, id);
+        trades.push({ time: Number(t.T), price: Number(t.p), size: Number(t.q), side: t.m ? 'Sell' : 'Buy', count: Math.max(1, Number(t.l) - Number(t.f) + 1) || 1 });
+      }
+      if (!Number.isFinite(oldest) || oldest <= 0 || Number(data[0].T) <= from) break;
+      before = oldest;
     }
   } else {
     const data = await fetchJson(`https://api.bybit.com/v5/market/recent-trade?category=linear&symbol=${symbol}&limit=1000`);
     const list = data?.result?.list;
     if (Array.isArray(list)) for (const t of list) trades.push({ time: Number(t.time), price: Number(t.price), size: Number(t.size), side: t.side === 'Sell' ? 'Sell' : 'Buy' });
   }
+  if (!trades.length) return;
 
   // Bucket trades per second.
   const tradesBySec = new Map<number, Map<number, HeatTrade>>();
@@ -164,25 +193,28 @@ export async function backfill(source: HeatSource, symbol: string, buffer: Heatm
     m.set(bi, agg);
   }
 
-  // One price-only column per second for minutes covered by the klines.
-  for (const kl of klines) {
-    if (kl.time < from) continue;
-    for (let s = 0; s < 60; s++) {
-      const t = kl.time + s * COLUMN_MS;
-      if (t >= now) break;
-      const origin = buffer.index(kl.close) - 512;
-      columns.push({ time: t, origin, data: new Float32Array(0) as unknown as Float32Array, trades: tradesBySec.get(t) ?? new Map(), price: kl.close, gap: false, priceOnly: true });
-    }
+  const lastPrice = new Map<number, number>();
+  for (const t of [...trades].sort((a, b) => a.time - b.time)) lastPrice.set(Math.floor(t.time / COLUMN_MS) * COLUMN_MS, t.price);
+  const withTrades: Column[] = [];
+  addHistory(buffer, bars, tradesBySec, now, from, withTrades, lastPrice);
+  buffer.fill(withTrades);
+}
+
+// One price-only column per second. Minutes with an exchange candle carry it; seconds with trades use their real last price.
+function addHistory(buffer: HeatmapBuffer, bars: readonly HistoryBar[], tradesBySec: Map<number, Map<number, HeatTrade>>, now: number, from: number, out: Column[], lastPrice = new Map<number, number>()) {
+  const covered = new Set<number>();
+  const push = (time: number, price: number, bar?: HistoryBar) => {
+    covered.add(time);
+    out.push({ time, origin: buffer.index(price) - 512, data: new Float32Array(0) as unknown as Float32Array, trades: tradesBySec.get(time) ?? new Map(), price, gap: false, priceOnly: true, ...(bar ? { bar } : {}) });
+  };
+  for (const b of bars) {
+    if (b.start < from) continue;
+    const secs = Math.max(1, Math.min(60, Math.ceil((now - b.start) / COLUMN_MS))); // the running minute ends now
+    for (let s = 0; s < secs; s++) { const t = b.start + s * COLUMN_MS; push(t, lastPrice.get(t) ?? barPrice(b, s * 59 / Math.max(1, secs - 1)), b); }
   }
-  // Trades outside kline coverage still get a column so bubbles show.
-  for (const [sec, m] of tradesBySec) {
-    if (columns.some(c => c.time === sec)) continue;
-    let price = 0;
-    for (const t of trades) if (Math.floor(t.time / COLUMN_MS) * COLUMN_MS === sec) { price = t.price; break; }
-    if (!price) continue;
-    columns.push({ time: sec, origin: buffer.index(price) - 512, data: new Float32Array(0) as unknown as Float32Array, trades: m, price, gap: false, priceOnly: true });
-  }
-  buffer.merge(columns);
+  // Trades outside candle coverage still get a column so bubbles show.
+  for (const sec of tradesBySec.keys()) if (!covered.has(sec) && sec >= from) { const p = lastPrice.get(sec); if (p) push(sec, p); }
+  out.sort((a, b) => a.time - b.time);
 }
 
 // Write every buffer to IndexedDB. Called on a 10 second interval by the Heatmap view.

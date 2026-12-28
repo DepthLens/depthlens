@@ -1,13 +1,13 @@
 import { useRecordedSymbol } from '@/hooks/use-recorded-symbol';
-import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react';
 import { Crosshair, History } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { colorFor, COLUMN_MS, type Column, type HeatTrade } from '@/lib/heatmap-data';
 import { LONG_WINDOWS, loadRetentionStats, recordedOldestMs, retentionLine, setRecordedOldest, type RetentionStats, buildNavColumns, fillGaps, historyRange, loadRecorded, loadRecordedPage, loadRecorderStatus, pageEvery, pageSpanMs, peekRecordedPage, recordedEvery, snapshotsToColumns, thinColumns, type RecordedSnapshot, type RecorderStatus } from '@/lib/heatmap-recorded';
-import { bubbleBuyShare, bubbleNumber, bubbleRadius, dominantBubble } from '@/lib/heatmap-bubbles';
-import { DEFAULT_PRO, HEATMAP_PRO_KEY, ladderLabelRows, restoreProSettings, scaleRange, scalePos, columnFlows, sessionProfile, replayAdvance, type ProSettings, type ColumnFlow } from '@/lib/heatmap-pro';
-import { candleBodyWidth, candleLabel, candleSeconds, heatCandles } from '@/lib/heatmap-candles';
+import { SPHERE_CELL_PX, SPHERE_MAX_R, bubbleNumber, gatherSpheres, joinSpheres, sphereRadius, sphereReference, type SphereTrade } from '@/lib/heatmap-bubbles';
+import { DEFAULT_PRO, HEATMAP_PRO_KEY, balancedContrast, restoreProSettings, scaleRange, columnFlows, volumeBars, sessionProfile, replayAdvance, type ProSettings, type ColumnFlow } from '@/lib/heatmap-pro';
+import { candleBodyWidth, heatCandleSeconds, heatCandles } from '@/lib/heatmap-candles';
 import { MarkerEngine, type Marker } from '@/lib/heatmap-markers';
 import { AlertGate, DEFAULT_ALERTS, alertsKey, restoreAlerts, type AlertSettings } from '@/lib/heatmap-alerts';
 import { heatTape } from '@/lib/heatmap-tape';
@@ -17,18 +17,20 @@ import { HEATMAP_VIEW_DEFAULT } from '@/lib/edit-panel';
 import { RestFilter } from '@/lib/heatmap-rest';
 import { DEFAULT_WALLS, HEATMAP_WALLS_KEY, WALL_STATUS_LABEL, eatenText, wallEaten, detectWalls, restoreWallSettings, wallAge, wallAlpha, wallThreshold, wallWidth, type Wall, type WallSettings } from '@/lib/heatmap-walls';
 import { HEATMAP_UNIT_KEY, restoreHeatmapUnit, type HeatmapUnit } from '@/lib/terminal-state';
-import { bookDepthSpan, calibrateHeatmap, dropInsaneCalibration, getHeatmapEntry, persistHeatmaps, type HeatSource } from '@/lib/heatmap-store';
+import { bookDepthSpan, calibrateHeatmap, dropInsaneCalibration, getHeatmapEntry, persistHeatmaps, refineHeatmapRows, type HeatSource } from '@/lib/heatmap-store';
 import { orderBook } from '@/lib/order-book';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
-import { niceStep, heatColumnWidth, heatFitRows, heatMaxRows, depthRowSize } from '@/lib/tool-layout';
+import { niceStep, depthRowSize } from '@/lib/tool-layout';
+import { SlotGrid, fitPriceView, priceExtent, rowGrouping, slotSeconds, steadyPriceView, type PriceView } from '@/lib/heatmap-grid';
+import { HEAT_LOOK, clockStep, drawCandle, drawSphere } from '@/lib/heatmap-paint';
 import { toolDemoEnabled, demoHeatmap } from '@/lib/tool-demo';
-import { OFF_SLOTS, RecordedDecodeCache, capBubbles, colorLut, paintSlots, viewSlots, windowSlotCount } from '@/lib/heatmap-view';
+import { OFF_SLOTS, RecordedDecodeCache, capBubbles, paintSlots, windowSlotCount } from '@/lib/heatmap-view';
 import type { TradeBridge } from '@/components/LiveQuote';
 
-const AXIS_W = 72, AXIS_H = 26, COB_W = 92, SVP_W = 64;
+const AXIS_W = 72, AXIS_H = 26, COB_W = 100, SVP_W = 92;
+const BOOK_AHEAD = .24, BOOK_AHEAD_PHONE = .16; // share of the plot right of "now" that carries the current book on
 const WINDOWS = [5, 15, 30, 60] as const;
 const GROUPINGS = [1, 2, 5, 10] as const;
-const DEFAULT_ROWS = 200;
 const windowLabel = (w: number) => w >= 1440 ? `${w / 1440 === 7 ? '7d' : `${w / 60}h`}` : w >= 120 ? `${w / 60}h` : `${w}m`;
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -76,7 +78,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     const tick = () => { void loadRetentionStats(symbol).then(v => { if (stopped || !v) return; setRetention(v); setRecordedOldest(v.first ? Date.parse(v.first) : null, symbol); }).catch(() => { /* status line falls back to generic text */ }); };
     tick(); const t = setInterval(tick, 300000); return () => { stopped = true; clearInterval(t); };
   }, [symbol, recordedPair]);
-  const [windowMin, setWindowMin] = useState<number>(15);
+  const [windowMin, setWindowMin] = useState<number>(HEATMAP_VIEW_DEFAULT.windowMin);
   const [grouping, setGrouping] = useState<number>(1);
   const [minBubble, setMinBubble] = useState(10000);
   const [bubblesOn, setBubblesOn] = useState(true);
@@ -112,8 +114,8 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
   const navApi = useRef<{ goTo: (end: number) => void; goLive: () => void } | null>(null);
   const rangeRef = useRef<HTMLSpanElement>(null);
   // Mutable view/drawing state; the rAF loop reads these refs so drawing never rerenders React.
-  const view = useRef({ center: NaN, rows: DEFAULT_ROWS });
-  const showLadder = mobile ? mob.ladder : pro.ladder, showPanels = mobile ? mob.panels : (pro.volume || pro.cvd || pro.imbalance), showTape = mobile ? mob.tape : pro.tape;
+  const view = useRef<PriceView>({ center: NaN, band: 0 });
+  const showLadder = mobile ? mob.ladder : pro.ladder, showPanels = mobile ? mob.panels : (pro.cvd || pro.imbalance), showTape = mobile ? mob.tape : pro.tape;
   const controls = useRef({ intensity, windowMin, grouping, minBubble, bubblesOn, bubbleUnit, walls, pro, alerts, showLadder, showPanels });
   controls.current = { intensity, windowMin, grouping, minBubble, bubblesOn, bubbleUnit, walls, pro, alerts, showLadder, showPanels };
   const specRef = useRef(spec); specRef.current = spec;
@@ -142,15 +144,15 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     let entry = fixture ? {buffer:fixture.buffer,restored:true,calibrated:true,depthSpan:fixture.span} : getHeatmapEntry(orderBook.debug().source as HeatSource, symbol, bridge.current.latest?.price ?? NaN);
     let buffer = fixture?.buffer ?? entry.buffer;
     let depthSpan = fixture?.span ?? entry.depthSpan;
-    let fitted = Boolean(fixture), lastGrouping = controls.current.grouping;
-    let lastCutKey = '', scaleLo = 0, scaleHi = 1, normAt = 0, cacheKey = "", userAt = 0;
+    const grid = new SlotGrid();
+    let lastCutKey = '', scaleLo = 0, scaleHi = 1, scaleTone = 1, normAt = 0, cacheKey = "", userAt = 0, sphereRef = 0, sphereKey = '';
     // What each offscreen slot currently shows, so only new or changed visible columns are painted.
     const paintedTimes = new Float64Array(OFF_SLOTS).fill(NaN), paintedKind = new Uint8Array(OFF_SLOTS), paintedData: (Float32Array | null)[] = new Array(OFF_SLOTS).fill(null);
-    let lastDraw: { cols: readonly Column[]; colW: number; x0: number } = { cols: [], colW: 3, x0: 0 }, moreWork = false;
-    const layout = { W: 0, H: 0, panelsH: 0, ladderW: 0 };
+    let lastDraw: { cols: readonly Column[]; colW: number; x0: number; top: number; rows: number; g: number } = { cols: [], colW: 1, x0: 0, top: 0, rows: 0, g: 1 }, moreWork = false;
+    const layout = { W: 0, HW: 0, H: 0, panelsH: 0, ladderW: 0 };
     const markerEngine = new MarkerEngine(); let markerKey = '', markerAt = 0;
     let markerHits: { x: number; y: number; m: Marker }[] = [];
-    let flows: ColumnFlow[] = [], flowAt = new Map<number, ColumnFlow>(), flowsAt = 0, flowsKey = '', profile: ReturnType<typeof sessionProfile> = { bins: new Map(), poc: null, from: null }, profileAt = 0;
+    let flows: ColumnFlow[] = [], flowAt = new Map<number, ColumnFlow>(), flowsAt = 0, flowsKey = '', profile: ReturnType<typeof sessionProfile> = { bins: new Map(), buys: new Map(), poc: null, from: null }, profileAt = 0;
     const gate = new AlertGate(), mountedAt = Date.now(); let alertMarkerAt = Date.now(), tapeAt = 0;
     off.width = OFF_SLOTS;
     let source = orderBook.debug().source;
@@ -159,12 +161,11 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     // Wall lines are re-detected at most once per second (or on a settings change), never per frame.
     const rest = new RestFilter(); let restCols: readonly Column[] = [], restKey = '';
     let wallList: Wall[] = [], wallThr = 0, wallKey = '', wallAt = 0;
-    view.current = { center: NaN, rows: DEFAULT_ROWS };
+    view.current = { center: NaN, band: 0 };
     // Recorded history fills short gaps and extends long Binance BTCUSDT windows.
     let recRows: RecordedSnapshot[] = [], recFor = 0, recFirst = Infinity, loading = false, recCheckedAt = 0, requestedWindow = 0;
     let shortCols: Column[] = [], shortKey = '', shown = false, long = false, lastRangeKey = '';
-    // Only visible slots (plus a small lookback margin) are built and decoded; logicalN is the full window's
-    // column count, which keeps the right-anchored column width exactly as before.
+    // logicalN slots of stepMsCur always span the whole window, so 30m on screen really is 30 minutes.
     let logicalN = 0, stepMsCur = 1000;
     const decodeCache = new RecordedDecodeCache(6000), DECODE_BUDGET = 400;
     // Recorded history is Binance BTCUSDT and loads whatever the live price source is.
@@ -203,13 +204,12 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       if ((first - 1) * span >= recordedOldestMs(Date.now(), symbol) && !peekRecordedPage(every, first - 1, Date.now(), symbol)) requestPage(every, first - 1);
       return { cols: out, complete };
     };
-    // Paused views and long live windows: a time-linear grid of only the visible slots plus margin.
-    const navColumns = (W: number): readonly Column[] => {
+    // Paused views and long live windows: a time-linear grid of the whole window.
+    const navColumns = (): readonly Column[] => {
       const w = controls.current.windowMin, step = navStep(w), stepMs = step * 1000, follow = !navOn();
       const raw = nav.current.end ?? Date.now();
       const end = (follow ? Math.ceil(raw / stepMs) : Math.floor(raw / stepMs)) * stepMs;
-      const total = windowSlotCount(w, step), { build } = viewSlots(W, total);
-      logicalN = total; stepMsCur = stepMs;
+      const build = windowSlotCount(w, step);
       const k = `${w}:${end}:${buffer.bucket}:${build}`;
       if (k === navKey && !(follow && Date.now() - navAt >= 1000)) return navCols;
       decodeCache.beginPass();
@@ -232,11 +232,19 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         if (!stopped && controls.current.windowMin === w) setHistoryError(error instanceof Error ? error.message : String(error));
       }).finally(() => { loading = false; });
     };
-    const windowColumns = (W: number): readonly Column[] => {
+    // The columns on screen: the whole window joined into slots of at least one pixel.
+    const windowColumns = (HW: number): readonly Column[] => {
+      const w = controls.current.windowMin, step = slotSeconds(w, HW, navOn() || (w > 60 && recordedOn()) ? navStep(w) : 1), raw = rawColumns();
+      stepMsCur = step * 1000; logicalN = windowSlotCount(w, step);
+      const last = raw.at(-1)?.time, now = Date.now();
+      const end = navOn() ? (nav.current.end ?? now) - 1 : last !== undefined && (demo || now - last < 3000) ? last : now;
+      return grid.build(raw, Math.floor(end / stepMsCur), logicalN, stepMsCur, buffer.bucket);
+    };
+    const rawColumns = (): readonly Column[] => {
       const w = controls.current.windowMin;
       if (navOn() || (w > 60 && recordedOn())) {
         long = !navOn();
-        const cols = navColumns(W);
+        const cols = navColumns();
         const hasRecorded = cols.some(c => c.recorded); if (shown !== hasRecorded) { shown = hasRecorded; setRecordedShown(shown); }
         if (long) {
           // Settings "History" line describes the recorded part currently loaded for the view.
@@ -247,23 +255,21 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         }
         return cols;
       }
-      long = false; stepMsCur = 1000;
-      logicalN = windowSlotCount(w);
-      const liveCols = buffer.columns.slice(-Math.min(w, 60) * 60);
-      const liveOnly = () => { if (shown) { shown = false; setRecordedShown(false); } return liveCols.slice(-Math.max(1, viewSlots(W, logicalN).build)); };
+      long = false;
+      const build = windowSlotCount(w), liveCols = buffer.columns.slice(-(Math.min(w, 60) * 60 + 120));
+      const liveOnly = () => { if (shown) { shown = false; setRecordedShown(false); } return liveCols; };
       if (!recordedOn()) return liveOnly();
       // Binance BTCUSDT: fill holes (tab hidden, chart view, other pair) with the recording, visible part only.
       if (requestedWindow !== w || Date.now() - recCheckedAt >= 10000) requestHistory(w, Date.now());
       if (recFor !== w) return liveOnly();
       const now = Date.now();
-      const { build } = viewSlots(W, logicalN);
       const k = `${Math.floor(now / 1000)}:${buffer.bucket}:${recFor}:${recRows.length}:${build}:${liveCols.at(-1)?.time ?? 0}`;
       if (k === shortKey) return shortCols;
       const fromMs = Math.max(now - w * 60000, now - (build + 2) * 1000), rec: Column[] = [];
       decodeCache.beginPass();
       const complete = decodeCache.collect(`short:${recFor}:${buffer.bucket}`, recRows, fromMs - 10000, now + 1000, row => snapshotsToColumns([row], buffer.bucket), { left: DECODE_BUDGET }, rec);
       const { cols, filled } = fillGaps(liveCols, rec, fromMs, now);
-      shortCols = cols.slice(-Math.max(1, build)); shortKey = complete ? k : '';
+      shortCols = cols; shortKey = complete ? k : '';
       if (!complete) moreWork = true;
       if (shown !== filled > 0) { shown = filled > 0; setRecordedShown(shown); }
       return shortCols;
@@ -281,19 +287,19 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     const timer = setInterval(() => {
       if (demo) { setCollected(buffer.columns.length); dirty = true; return; }
       const dbg = orderBook.debug();
-      if (dbg.source !== source) { source = dbg.source; setLiveBinance((historySource ?? source) === 'binance'); entry = getHeatmapEntry(source as HeatSource, symbol, bridge.current.latest?.price ?? NaN); buffer = entry.buffer;depthSpan=entry.depthSpan;fitted=false;view.current.center = NaN; }
+      if (dbg.source !== source) { source = dbg.source; setLiveBinance((historySource ?? source) === 'binance'); entry = getHeatmapEntry(source as HeatSource, symbol, bridge.current.latest?.price ?? NaN); buffer = entry.buffer;depthSpan=entry.depthSpan;view.current.center = NaN; }
       setRecordedAvail(recordedOn());
       const price = bridge.current.latest?.price ?? dbg.bestBid ?? NaN;
       if (!Number.isFinite(price)) return;
       // Keep recording the book while the tab is hidden; only drawing pauses. Mark a gap only when the book is not synced.
       if (dbg.enabled && dbg.state === 'Synced') {
         const bids = orderBook.bids.levels, asks = orderBook.asks.levels;
-        if (dropInsaneCalibration(entry, price, symbol)) fitted = false;
-        const wasCalibrated=entry.calibrated;
+        const wasCalibrated = !dropInsaneCalibration(entry, price, symbol) && entry.calibrated;
         if (!entry.calibrated) calibrateHeatmap(source as HeatSource, symbol, entry, bookDepthSpan(bids.keys(), asks.keys(), price), specRef.current?.minMove ?? .01);
         if (!entry.calibrated) return;
+        refineHeatmapRows(source as HeatSource, symbol, entry, specRef.current?.minMove ?? .01);
         depthSpan = entry.depthSpan;
-        if(!fitted||!wasCalibrated){view.current.center=price;view.current.rows=heatFitRows(depthSpan,buffer.bucket,controls.current.grouping);fitted=true;}
+        if (!wasCalibrated) view.current.center = NaN;
         buffer.sample(Date.now(), bids, asks, price);
       }
       // Unsynced seconds (resync/reconnect) become marked gaps so the time grid stays continuous;
@@ -334,34 +340,35 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const c0 = controls.current;
-      const cobW = mobileRef.current ? 62 : COB_W, svpW = mobileRef.current ? 40 : SVP_W;
+      const cobW = mobileRef.current ? 62 : COB_W, svpW = mobileRef.current ? 46 : SVP_W;
       const ladderW = c0.showLadder ? cobW + (c0.pro.svp ? svpW : 0) : 0;
-      const nPanels = c0.showPanels ? (mobileRef.current ? 3 : [c0.pro.volume, c0.pro.cvd, c0.pro.imbalance].filter(Boolean).length) : 0;
+      const nPanels = c0.showPanels ? (mobileRef.current ? 2 : [c0.pro.cvd, c0.pro.imbalance].filter(Boolean).length) : 0;
       const panelsH = nPanels ? Math.min(Math.round(cssH * .45), c0.pro.panelH) : 0;
       const W = cssW - AXIS_W - ladderW, H = cssH - AXIS_H - panelsH;
       if (layout.H !== H || layout.panelsH !== panelsH || layout.W !== W) setLayoutBox({ H, panelsH, right: cssW - W + 8 });
-      Object.assign(layout, { W, H, panelsH, ladderW });
+      // Live views leave room right of "now", where the book as it stands runs on; paused views use the whole width.
+      const aheadW = navOn() ? 0 : Math.round(W * (mobileRef.current ? BOOK_AHEAD_PHONE : BOOK_AHEAD)), HW = W - aheadW;
+      Object.assign(layout, { W, HW, H, panelsH, ladderW });
       const styles = getComputedStyle(canvas);
-      const cBg = styles.getPropertyValue('--heat-bg').trim();
-      const cMuted = styles.getPropertyValue('--heat-text').trim();
-      const cBorder = styles.getPropertyValue('--heat-grid').trim();
-      const cUp = styles.getPropertyValue('--flow-up').trim();
-      const cDown = styles.getPropertyValue('--flow-down').trim();
+      // The red scale brings its own calm slate ground and side panels; the other colour sets keep the terminal's.
+      const own = c0.pro.palette === 'bookmap' ? HEAT_LOOK : null, css = (name: string) => styles.getPropertyValue(name).trim();
+      const cPlot = own?.plot ?? css('--heat-bg'), cBg = own?.panel ?? css('--heat-bg'), cText = own?.text ?? css('--flow-text');
+      const cMuted = own?.text ?? css('--heat-text'), cBorder = own?.line ?? css('--heat-grid');
+      const cUp = own?.up ?? css('--flow-up'), cDown = own?.down ?? css('--flow-down');
       ctx.clearRect(0, 0, cssW, cssH);
       ctx.fillStyle = cBg; ctx.fillRect(0, 0, cssW, cssH);
+      ctx.fillStyle = cPlot; ctx.fillRect(0, 0, W, H);
 
       const c = controls.current;
       const dbg0 = orderBook.debug();
-      if(lastGrouping!==c.grouping){view.current.rows=Math.max(20,view.current.rows*lastGrouping/c.grouping);lastGrouping=c.grouping;}
       moreWork = false;
-      const cols = windowColumns(W);
+      const cols = windowColumns(HW);
       const price = fixture ? demoPrice : bridge.current.latest?.price ?? cols.at(-1)?.price ?? NaN;
-      if (!Number.isFinite(view.current.center)) { view.current.center = price; view.current.rows = heatFitRows(depthSpan || buffer.bucket * 150, buffer.bucket, c.grouping); }
-      // Auto-fit: keep the price inside the middle half and the fitted depth band filling the height (paused 10s after manual zoom/drag).
-      if (c.pro.autoFit && !navOn() && fitted && Number.isFinite(price) && Date.now() - userAt > 10000) {
-        const fitRows = heatFitRows(depthSpan || buffer.bucket * 150, buffer.bucket, c.grouping), halfBand = view.current.rows * buffer.bucket * c.grouping / 2;
-        if (Math.abs(price - view.current.center) > halfBand * .5) view.current.center = price;
-        if (Math.abs(view.current.rows - fitRows) > 1) view.current.rows = fitRows;
+      // Auto-fit follows the price movement on screen (paused 10s after a manual zoom or drag); far walls are a zoom away.
+      const extent = priceExtent(cols), fresh = !Number.isFinite(view.current.center) || !(view.current.band > 0);
+      if (Number.isFinite(price) && (fresh || (c.pro.autoFit && !navOn() && Date.now() - userAt > 10000))) {
+        const area = extent ?? { lo: price, hi: price }, wanted = fitPriceView(area, price, buffer.bucket, depthSpan || buffer.bucket * 150);
+        view.current = fresh ? wanted : steadyPriceView(view.current, wanted, area, price);
       }
       const center = view.current.center;
       if (!cols.length || !Number.isFinite(center)) {
@@ -369,8 +376,8 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         ctx.fillText('Collecting data… 0.0 min', W / 2, H / 2);
         schedule(); return;
       }
-      const g = c.grouping, bs = buffer.bucket * g;
-      const rows = Math.min(Math.floor(heatMaxRows(price,buffer.bucket,g)),Math.max(20, Math.round(view.current.rows)));
+      const g = rowGrouping(view.current.band, buffer.bucket, H, c.grouping), bs = buffer.bucket * g;
+      const rows = Math.max(8, Math.round(view.current.band / bs));
       const band = rows * bs;
       const top = Math.ceil((center + band / 2)/bs)*bs;
       const N = cols.length;
@@ -389,16 +396,17 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
           }
         }
         const sr = scaleRange(values, c.pro.lowCut, c.pro.highCut); scaleLo = sr.lo; scaleHi = sr.hi; normAt = Date.now();
+        scaleTone = own ? balancedContrast(values, sr.lo, sr.hi, 1) : 1;
       }
-      const norm = scaleHi;
+      const tone = Math.min(3, Math.max(.2, c.intensity * scaleTone));
       // The first row lies just below `top`, so it holds the bucket that ends there.
       const topIdx0 = Math.round(top / buffer.bucket) - 1, stepMs = stepMsCur;
-      const key = `${top}:${rows}:${g}:${scaleLo}:${scaleHi}:${c.intensity}:${c.pro.palette}:${c.pro.lowCut}:${c.pro.highCut}:${c.pro.minRow}:${c.pro.restSec}:${stepMs}:${buffer.bucket}`;
+      const key = `${top}:${rows}:${g}:${scaleLo}:${scaleHi}:${tone}:${c.pro.palette}:${c.pro.soft}:${c.pro.lowCut}:${c.pro.highCut}:${c.pro.minRow}:${c.pro.restSec}:${stepMs}:${buffer.bucket}`;
       const rebuild = key !== cacheKey || off.height !== rows;
       if (off.height !== rows) off.height = rows;
       const firstTime = cols[0]?.time ?? 0;
       if (rebuild) { offCtx.clearRect(0, 0, off.width, off.height); paintedTimes.fill(NaN); paintedData.fill(null); paintedKind.fill(0); }
-      const colW = viewSlots(W, logicalN).colW, x0 = W - N * colW, firstVis = Math.max(0, Math.floor(-x0 / colW));
+      const colW = HW / Math.max(1, logicalN), x0 = HW - N * colW, firstVis = 0;
       // Order filter (off by default): the picture keeps only what stayed on the book; everything else reads the full columns.
       const rk = `${c.pro.restSec}:${stepMs}:${N}:${firstTime}:${cols.at(-1)?.time ?? 0}:${buffer.bucket}:${navOn()}`;
       if (rk !== restKey || moreWork) { restKey = rk; restCols = rest.apply(cols, c.pro.restSec * 1000, stepMs); }
@@ -412,15 +420,28 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         paintedTimes[slot] = col.time; paintedKind[slot] = kind; paintedData[slot] = data;
         todo.push({ slot, col });
       }
-      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, c.intensity, c.pro.palette, c.pro.minRow);
+      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, tone, c.pro.palette, c.pro.minRow, c.pro.soft);
       cacheKey = key;
-      lastDraw = { cols, colW, x0 };
+      lastDraw = { cols, colW, x0, top, rows, g };
       ctx.imageSmoothingEnabled = false; offCtx.imageSmoothingEnabled = false;
-      for (let ci = firstVis; ci < N; ci++) {
-        const col = cols[ci]; if (!col) continue;
-        const slot = slotOf(col);
-        ctx.drawImage(off, slot, 0, 1, rows, x0 + ci * colW, 0, colW, H);
+      // Slots are neighbours in the texture too, so the whole history is one or two blits with no seams.
+      if (cols[0]) { const s0 = slotOf(cols[0]), a = Math.min(N, OFF_SLOTS - s0); ctx.drawImage(off, s0, 0, a, rows, x0, 0, a * colW, H); if (N > a) ctx.drawImage(off, 0, 0, N - a, rows, x0 + a * colW, 0, (N - a) * colW, H); }
+      let bookNow: Column | undefined;
+      for (let i = N - 1; i >= 0; i--) { const cc = cols[i]; if (cc && !cc.gap && !cc.empty && !cc.priceOnly && cc.data.length) { bookNow = cc; break; } }
+      // Right of "now" the current book runs on until it changes, fading out at the axis.
+      if (aheadW && bookNow && (demo || Date.now() - bookNow.time < 30000)) {
+        ctx.drawImage(off, slotOf(bookNow), 0, 1, rows, HW, 0, aheadW, H);
+        const fade = ctx.createLinearGradient(W - 22, 0, W, 0); fade.addColorStop(0, own ? HEAT_LOOK.fade : 'rgba(0,0,0,0)'); fade.addColorStop(1, cBg);
+        ctx.fillStyle = fade; ctx.fillRect(W - 22, 0, 22, H);
       }
+      // Dashed time grid over the heat, on round clock times, running on past "now".
+      const tStart = cols[0]?.time ?? 0, xOf = (t: number) => x0 + (t - tStart) / stepMs * colW;
+      const tEnd = tStart + (W - x0) / colW * stepMs, dayTurns = new Date(tStart).toDateString() !== new Date(tEnd).toDateString(), withDate = c.windowMin >= 240 || dayTurns;
+      const tickMs = clockStep((withDate ? 104 : 88) / colW * stepMs), zone = new Date(tStart).getTimezoneOffset() * 60000, ticks: number[] = [];
+      for (let t = Math.ceil((tStart - zone) / tickMs) * tickMs + zone; t <= tEnd; t += tickMs) ticks.push(t);
+      ctx.save(); ctx.setLineDash([3, 4]); ctx.lineWidth = 1; ctx.strokeStyle = own ? HEAT_LOOK.grid : cBorder;
+      for (const t of ticks) { const x = Math.round(xOf(t)) + .5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+      ctx.restore();
       // Wall lines: large resting orders that persisted, with Held / Pulled / Broken outcomes.
       const xAt = (t: number) => {
         if (!N || t <= (cols[0]?.time ?? 0)) return x0;
@@ -430,7 +451,8 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       };
       const wallLabels: { y: number; text: string; color: string; alpha: number; peak: number }[] = [];
       const ws = c.walls, nowT = navOn() ? (cols.at(-1)?.time ?? Date.now()) : Date.now();
-      if (ws.on) {
+      const alertWalls = !demo && !navOn() && (c.alerts.newWall || c.alerts.wallPulled || c.alerts.nearWall);
+      if (ws.on || alertWalls) {
         const midIdx = Math.floor((top - band / 2) / buffer.bucket), half = Math.min(600, Math.ceil(band / buffer.bucket));
         const wk = `${JSON.stringify(ws)}:${buffer.bucket}:${c.windowMin}:${navOn()}:${demo}`;
         if (wk !== wallKey || Date.now() - wallAt >= 1000) {
@@ -438,7 +460,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
           wallList = r.walls; wallThr = r.threshold; wallKey = wk; wallAt = Date.now();
         }
         ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
-        for (const w of wallList) {
+        for (const w of ws.on ? wallList : []) {
           if ((w.status === 'pulled' && !ws.showPulled) || (w.status === 'broken' && !ws.showBroken)) continue;
           const alpha = wallAlpha(w, nowT, ws.fadeMs), full = wallWidth(w.peak, wallThr);
           // Where red means size, the line runs thinner along the top of its row, so the row's own colour is never covered.
@@ -464,15 +486,15 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       // Markers (Pulled / Iceberg / Absorption): processed incrementally once per second, drawn per frame.
       const pr = c.pro, anyMarker = pr.pulled || pr.iceberg || pr.absorption;
       markerHits = [];
-      if (anyMarker) {
-        const stepMs = N > 1 ? Math.max(1000, ((cols.at(-1)?.time ?? 0) - (cols[0]?.time ?? 0)) / (N - 1)) : 1000;
-        const mk = `${buffer.bucket}:${c.windowMin}:${navOn()}:${pr.pulled}:${pr.iceberg}:${pr.absorption}`;
+      const want = { ...pr, iceberg: pr.iceberg || (!demo && c.alerts.iceberg), absorption: pr.absorption || (!demo && c.alerts.absorption) };
+      if (anyMarker || want.iceberg || want.absorption) {
+        const mk = `${buffer.bucket}:${c.windowMin}:${navOn()}:${want.pulled}:${want.iceberg}:${want.absorption}:${stepMs}`;
         if (mk !== markerKey || (cols.at(-1)?.time ?? 0) < markerEngine.processedTo) { markerEngine.reset(); markerKey = mk; markerAt = 0; }
         if (Date.now() - markerAt >= 1000) {
           markerAt = Date.now();
           const midIdx = Math.floor((top - band / 2) / buffer.bucket), half = Math.min(600, Math.ceil(band / buffer.bucket));
-          const thr = ws.on ? wallThr : wallThreshold(cols, midIdx - half, midIdx + half, 1);
-          markerEngine.process(cols, buffer.bucket, thr, pr, stepMs);
+          const thr = ws.on || alertWalls ? wallThr : wallThreshold(cols, midIdx - half, midIdx + half, 1);
+          markerEngine.process(navOn() ? cols : cols.slice(0, -1), buffer.bucket, thr, want, stepMs); // the slot still filling waits
         }
         ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip(); ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
         const t0 = cols[0]?.time ?? 0, t1 = cols.at(-1)?.time ?? 0;
@@ -514,95 +536,58 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       }
       Object.assign(canvas.dataset, { walls: String(wallLabels.length), wallStatuses: wallLabels.map(l => l.text.split(' · ')[2]?.replace(/^[\d.]+% away$/, 'Active') ?? 'Active').join(',') });
       Object.assign(canvas.dataset, { rows: String(rows), bucket: String(buffer.bucket), depthSpan: String(depthSpan), columnWidth: String(colW), demo: String(demo), normalizationAt: String(normAt) });
-      // Candles over the heatmap (off by default): same columns, same time and price axes.
-      const candleSec = c.pro.candles ? candleSeconds(c.pro.candleSec, colW, stepMs) : 0;
-      let candleCount = 0;
-      if (candleSec) {
-        const cs = heatCandles(cols, firstVis - Math.ceil(candleSec * 1000 / stepMs), candleSec);
-        ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
-        for (const k of cs) {
-          const bw = candleBodyWidth((k.last - k.first + 1) * colW), cx = Math.round(x0 + (k.first + k.last + 1) / 2 * colW) + .5;
-          if (cx < -bw || cx > W + bw) continue;
-          const yo = priceToY(k.open, top, band, H), yc = priceToY(k.close, top, band, H), yh = priceToY(k.high, top, band, H), yl = priceToY(k.low, top, band, H);
-          const y = Math.round(Math.min(yo, yc)), h = Math.max(2, Math.round(Math.abs(yc - yo))), x = Math.round(cx - bw / 2);
-          // The dark edge keeps green and red readable on top of red and yellow liquidity.
-          ctx.fillStyle = 'rgba(3,7,16,.85)'; ctx.fillRect(Math.round(cx - 1.5), yh - 1, 3, yl - yh + 2); ctx.fillRect(x - 1, y - 1, bw + 2, h + 2);
-          ctx.fillStyle = k.close >= k.open ? cUp : cDown; ctx.fillRect(Math.round(cx - .5), yh, 1, Math.max(1, yl - yh)); ctx.fillRect(x, y, bw, h);
-          candleCount++;
-        }
-        ctx.restore();
+      const history = cols.some(col => col.bar && col.priceOnly);
+      const barSec = heatCandleSeconds(c.pro.candles ? c.pro.candleSec : 0, colW, stepMs, history), candleSec = c.pro.candles ? barSec : 0;
+      ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
+      // Traded volume along the bottom edge: green when buyers led, red when sellers led.
+      if (c.pro.volume) {
+        const vols = volumeBars(cols, 0, barSec), most = vols.reduce((m, v) => Math.max(m, v.total), 0), tall = Math.max(24, H * .08);
+        ctx.globalAlpha = .86;
+        for (const v of vols) { if (!v.total) continue; const h = Math.max(1, v.total / most * tall), x = x0 + v.first * colW, w = (v.last - v.first + 1) * colW; ctx.fillStyle = v.buy * 2 >= v.total ? cUp : cDown; ctx.fillRect(x, H - h, Math.max(1, w - .5), h); }
+        ctx.globalAlpha = 1;
       }
-      Object.assign(canvas.dataset, { candles: String(candleCount), candleSec: String(candleSec) });
-      // Trade bubbles: radius ∝ sqrt(volume), green buyer / red seller aggressor.
+      // Trade path: every price in order, green up and red down; without candles a light line runs over it.
+      const pathTo = (paint: (x: number, y: number, p: number, prev: { x: number; y: number; p: number } | null) => void, realOnly: boolean) => {
+        let prev: { x: number; y: number; p: number } | null = null;
+        for (let ci = 0; ci < N; ci++) {
+          const col = cols[ci]; if (!col) continue;
+          if (col.gap) { prev = null; continue; }
+          if (col.empty || !Number.isFinite(col.price) || (realOnly && col.priceOnly && !col.trades.size)) { if (prev && (ci * colW + x0 - prev.x) * stepMs / colW > 30000) prev = null; continue; } // quiet seconds are bridged, long silence is not
+          const path = col.pricePath?.length ? col.pricePath : [col.price];
+          for (let pi = 0; pi < path.length; pi++) { const p = path[pi]; if (p === undefined || !Number.isFinite(p)) continue; const x = x0 + (ci + (pi + .5) / path.length) * colW, y = priceToY(p, top, band, H); paint(x, y, p, prev); prev = { x, y, p }; }
+        }
+      };
+      ctx.lineWidth = candleSec ? 3 : 2; ctx.lineJoin = 'round';
+      for (const up of [true, false]) { ctx.beginPath(); ctx.strokeStyle = up ? cUp : cDown; let dir = true; pathTo((x, y, p, prev) => { if (!prev) return; if (p !== prev.p) dir = p > prev.p; if (dir === up) { ctx.moveTo(prev.x, prev.y); ctx.lineTo(x, y); } }, candleSec > 0); ctx.stroke(); }
+      if (!candleSec) { ctx.beginPath(); pathTo((x, y, _p, prev) => { if (prev) ctx.lineTo(x, y); else ctx.moveTo(x, y); }, false); ctx.lineWidth = 1; ctx.strokeStyle = cText; ctx.stroke(); }
+      // Trade spheres: neighbours in time and price are one sphere, its area follows their volume.
       bubbleHits = [];
       if (c.bubblesOn) {
-        ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
-        const lastAt = new Map<number, (typeof bubbleHits)[number]>();
-        for (let ci = Math.max(0, Math.floor(-x0 / colW)); ci < N; ci++) {
-          const col = cols[ci]; if (!col) continue;
-          if (col.gap) continue;
-          const x = x0 + (ci + 0.5) * colW;
-          for (const [bucket, t] of col.trades) {
-            const dot = dominantBubble(t), radius = bubbleRadius(dot.notional, c.minBubble);
-            if (!radius) continue;
-            const executionPrice = t.price ?? (bucket + .5) * buffer.bucket;
-            const y = priceToY(executionPrice, top, band, H);
-            if (y < -radius || y > H + radius) continue;
-            const prev = lastAt.get(bucket);
-            if (prev && x - prev.x < prev.radius + radius && Math.abs(prev.y - y) < Math.max(prev.radius, radius)) {
-              const m = prev.trade, tot = m.buy + m.sell + t.buy + t.sell;
-              const merged = { buy: m.buy + t.buy, sell: m.sell + t.sell, count: (m.count ?? 0) + (t.count ?? 0), buyCoin: (m.buyCoin ?? 0) + (t.buyCoin ?? 0), sellCoin: (m.sellCoin ?? 0) + (t.sellCoin ?? 0), price: ((prev.price * (m.buy + m.sell)) + executionPrice * (t.buy + t.sell)) / tot };
-              prev.trade = merged; prev.x = (prev.x + x) / 2; prev.radius = bubbleRadius(merged.buy + merged.sell, 0); prev.price = merged.price; prev.y = priceToY(merged.price, top, band, H);
-              continue;
-            }
-            const hit = { x, y, radius, price: executionPrice, time: col.time, trade: t as HeatTrade };
-            bubbleHits.push(hit); lastAt.set(bucket, hit);
-          }
+        const maxR = mobileRef.current ? SPHERE_MAX_R * .72 : SPHERE_MAX_R, list: SphereTrade[] = [], slot0 = Math.floor(tStart / stepMs);
+        cols.forEach((col, i) => { if (!col.gap) for (const [k, t] of col.trades) list.push({ slot: slot0 + i, price: t.price ?? (k + .5) * buffer.bucket, trade: t }); });
+        const joined = joinSpheres(list, SPHERE_CELL_PX / colW, Math.max(bs, SPHERE_CELL_PX / H * band));
+        const ref = Math.max(sphereReference(joined.map(b => b.notional)), c.minBubble * 12.5), sk = `${c.windowMin}:${rows}:${g}:${buffer.bucket}`;
+        if (sk !== sphereKey || !(sphereRef > 0) || ref > sphereRef * 1.15 || ref < sphereRef * .8) { sphereRef = ref; sphereKey = sk; }
+        for (const b of gatherSpheres(joined, sphereRef, colW, H / band, maxR)) {
+          if (b.notional < c.minBubble) continue;
+          const radius = sphereRadius(b.notional, sphereRef, maxR); if (!radius) continue;
+          const x = x0 + (b.slot - slot0 + .5) * colW, y = priceToY(b.price, top, band, H);
+          if (x < -radius || y < -radius || y > H + radius) continue;
+          bubbleHits.push({ x, y, radius, price: b.price, time: b.slot * stepMs, trade: b.trade });
         }
-        // Zoomed-out views can hold many trades: keep the largest so drawing stays light.
-        bubbleHits = capBubbles(bubbleHits);
-        // Glossy volumetric spheres: split buy/sell wedge, radial shading, specular highlight, dark rim, thin stems.
-        const path = [...bubbleHits].sort((m, n) => m.time - n.time || m.x - n.x);
-        // Trade path: green segment when price rises, red when it falls, drawn behind the spheres (candles replace it).
-        ctx.globalAlpha = .9; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
-        for (let i = 1; !candleSec && i < path.length; i++) {
-          const a = path[i - 1]!, b = path[i]!;
-          ctx.strokeStyle = b.price > a.price ? cUp : b.price < a.price ? cDown : (b.trade.buy >= b.trade.sell ? cUp : cDown);
-          ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-        }
-        ctx.globalAlpha = 1;
-        const order = [...bubbleHits].sort((m, n) => n.radius - m.radius);
-        for (const { x, y, radius: r, trade: t } of order) {
-          const share = bubbleBuyShare(t);
-          ctx.save(); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.clip();
-          ctx.fillStyle = cDown; ctx.fillRect(x - r, y - r, r * 2, r * 2);
-          if (share > .02) { ctx.fillStyle = cUp; ctx.fillRect(x - r, y - r, r * 2, r * 2 * Math.min(1, share)); }
-          const shade = ctx.createRadialGradient(x - r * .35, y - r * .4, r * .1, x, y, r);
-          shade.addColorStop(0, 'rgba(255,255,255,.3)'); shade.addColorStop(.5, 'rgba(255,255,255,0)'); shade.addColorStop(.85, 'rgba(0,0,0,.18)'); shade.addColorStop(1, 'rgba(0,0,0,.5)');
-          ctx.fillStyle = shade; ctx.fillRect(x - r, y - r, r * 2, r * 2);
-          if (r >= 2) { const hl = ctx.createRadialGradient(x - r * .35, y - r * .4, 0, x - r * .35, y - r * .4, r * .42); hl.addColorStop(0, 'rgba(255,255,255,.95)'); hl.addColorStop(.35, 'rgba(255,255,255,.55)'); hl.addColorStop(1, 'rgba(255,255,255,0)'); ctx.fillStyle = hl; ctx.fillRect(x - r, y - r, r * 2, r * 2); }
-          ctx.restore();
-          ctx.strokeStyle = 'rgba(0,0,0,.55)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x, y, r - .5, 0, Math.PI * 2); ctx.stroke();
-        }
-        ctx.restore();
+        bubbleHits = capBubbles(bubbleHits).sort((m, n) => n.radius - m.radius);
+        for (const b of bubbleHits) drawSphere(ctx, b.x, b.y, b.radius, b.trade.buy >= b.trade.sell);
       }
-      Object.assign(canvas.dataset, { bubbles: String(bubbleHits.length), largeBubbles: String(bubbleHits.filter(dot => dot.radius >= 11).length) });
-
-      // Price line through per-second last trade prices; the candles show the same prices, so they replace it.
-      ctx.beginPath();
-      let started = false;
-      for (let ci = Math.max(0, firstVis - 1); ci < N; ci++) {
-        const col = cols[ci]; if (!col) continue;
-        if (col.gap || !Number.isFinite(col.price)) { started = false; continue; }
-        const path = col.pricePath?.length ? col.pricePath : [col.price];
-        for (let pi = 0; pi < path.length; pi++) {
-          const p = path[pi]; if (p === undefined || !Number.isFinite(p)) continue;
-          const x = x0 + (ci + (pi + .5) / path.length) * colW, y = priceToY(p, top, band, H);
-          if (started) ctx.lineTo(x, y); else ctx.moveTo(x, y);
-          started = true;
-        }
+      // Candles last, on top of heat and spheres.
+      let candleCount = 0;
+      if (candleSec) for (const k of heatCandles(cols, 0, candleSec)) {
+        const wide = candleSec * 1000 / stepMs * colW, cx = x0 + (k.start - tStart) / stepMs * colW + wide / 2;
+        if (Number.isNaN(k.open) || cx < -wide || cx > W) continue;
+        drawCandle(ctx, cx, wide, priceToY(k.open, top, band, H), priceToY(k.high, top, band, H), priceToY(k.low, top, band, H), priceToY(k.close, top, band, H));
+        candleCount++;
       }
-      if (!candleSec) { ctx.lineWidth = 1; ctx.strokeStyle = styles.getPropertyValue('--flow-text').trim(); ctx.stroke(); }
+      ctx.restore();
+      Object.assign(canvas.dataset, { candles: String(candleCount), candleSec: String(candleSec), bubbles: String(bubbleHits.length), largeBubbles: String(bubbleHits.filter(dot => dot.radius >= SPHERE_MAX_R / 2).length) });
 
       if (navOn() && Date.now() - tapeAt >= 500) {
         tapeAt = Date.now(); const out: NonNullable<typeof tapeReplay.current> = [];
@@ -629,41 +614,38 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
 
       // Best bid / ask thin lines.
       const dbg = orderBook.debug();
-      ctx.lineWidth = 1;
-      if (!demo && !navOn() && dbg.bestBid !== null) { const y = priceToY(dbg.bestBid, top, band, H); if (y >= 0 && y <= H) { ctx.strokeStyle = cUp; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); } }
-      if (!demo && !navOn() && dbg.bestAsk !== null) { const y = priceToY(dbg.bestAsk, top, band, H); if (y >= 0 && y <= H) { ctx.strokeStyle = cDown; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); } }
+      if (aheadW) {
+        ctx.save(); ctx.lineWidth = 2; ctx.setLineDash([16, 12]);
+        for (const [p, color] of [[dbg.bestAsk, cDown], [dbg.bestBid, cUp]] as const) { if (demo || p === null) continue; const y = Math.round(priceToY(p, top, band, H) + (color === cDown ? -1.5 : 1.5)); if (y < 0 || y > H) continue; ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(HW + 6, y); ctx.lineTo(W - 10, y); ctx.stroke(); }
+        ctx.restore();
+        ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillRect(Math.round(HW) - .5, 0, 1.5, H); // now
+      }
 
       // Axes.
       ctx.strokeStyle = cBorder; ctx.beginPath(); ctx.moveTo(W + 0.5, 0); ctx.lineTo(W + 0.5, H + panelsH); ctx.moveTo(0, H + 0.5); ctx.lineTo(W, H + 0.5); ctx.moveTo(0, H + panelsH + 0.5); ctx.lineTo(W, H + panelsH + 0.5); ctx.stroke();
-      ctx.font = '10px sans-serif'; ctx.fillStyle = cMuted;
-      const step = niceStep(band / 8);
+      const axisFont = `${mobileRef.current ? 11 : 13}px ui-monospace, "Roboto Mono", Menlo, monospace`;
+      ctx.font = axisFont; ctx.fillStyle = cMuted;
+      const step = niceStep(band / Math.max(4, H / 38)), whole = step >= 1; // whole-number steps need no decimals
       ctx.textAlign = 'left';
       for (let p = Math.ceil((top - band) / step) * step; p <= top; p += step) {
         const y = priceToY(p, top, band, H);
-        if (y < 4 || y > H - 4) continue;
-        ctx.fillText(specRef.current ? formatPrice(p, specRef.current) : p.toFixed(2), W + 6, y + 3);
-        ctx.strokeStyle = cBorder; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W + 4, y); ctx.stroke();
+        if (y < 4 || y > H - 4 || Math.abs(y - priceToY(price, top, band, H)) < 17) continue;
+        ctx.fillText(whole ? Math.round(p).toLocaleString('en-US') : specRef.current ? formatPrice(p, specRef.current) : p.toFixed(2), W + 7, y + 4.5);
+        ctx.strokeStyle = cBorder; ctx.beginPath(); ctx.moveTo(W, y); ctx.lineTo(W + 4, y); ctx.stroke();
       }
       ctx.textAlign = 'center';
-      // Time axis: minute ticks for one-second columns; spaced ticks (with the date on long or multi-day ranges) otherwise.
-      const spaced = long || (navOn() && c.windowMin > 60);
-      const firstVisible = Math.max(0, Math.floor(-x0 / colW));
-      const fromT = cols[firstVisible]?.time ?? firstTime, toT = cols.at(-1)?.time ?? firstTime;
-      const withDate = c.windowMin >= 240 || new Date(fromT).toDateString() !== new Date(toT).toDateString();
-      const labelEvery = Math.max(1, Math.round((withDate ? 96 : 60) / Math.max(1, colW)));
-      for (let ci = firstVisible; ci < N; ci++) {
-        const col = cols[ci]; if (!col) continue;
-        const t = col.time;
-        if (spaced ? (ci + logicalN - N) % labelEvery !== 0 : (t % 60000 >= COLUMN_MS || Math.floor(t / 60000) % Math.max(1, Math.ceil((withDate ? 96 : 60) / (60 * colW))) !== 0)) continue;
-        const d = new Date(t);
-        ctx.fillText(withDate ? stamp(t) : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`, x0 + (ci + 0.5) * colW, H + panelsH + 16);
+      ctx.font = mobileRef.current ? axisFont : '12px ui-monospace, "Roboto Mono", Menlo, monospace';
+      const fromT = cols[0]?.time ?? firstTime, toT = cols.at(-1)?.time ?? firstTime;
+      for (const t of ticks) {
+        const x = xOf(t); if (x < 18 || x > W - 14) continue;
+        const d = new Date(t); ctx.fillText(withDate ? stamp(t) : `${pad2(d.getHours())}:${pad2(d.getMinutes())}${tickMs < 60000 ? `:${pad2(d.getSeconds())}` : ''}`, x, H + panelsH + 17);
       }
       // Visible range with date and time (DOM text, updated only when it changes).
       const rangeText = `${stamp(fromT)} – ${navOn() ? stamp(toT) : `${stamp(toT)} · live`}`;
       if (rangeText !== lastRange && rangeRef.current) { rangeRef.current.textContent = rangeText; lastRange = rangeText; }
       // Times without any recorded data stay blank with a faint note.
       ctx.save(); ctx.globalAlpha = 0.55; ctx.fillStyle = cMuted; ctx.font = '11px sans-serif';
-      for (let ci = firstVisible; ci < N;) {
+      for (let ci = 0; navOn() && ci < N;) {
         if (!cols[ci]?.empty) { ci++; continue; }
         let end = ci; while (end < N && cols[end]?.empty) end++;
         const a = Math.max(0, x0 + ci * colW), b = x0 + end * colW;
@@ -676,63 +658,41 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       if (Number.isFinite(price)) {
         const y = Math.min(H - 8, Math.max(8, priceToY(price, top, band, H)));
         const up = (bridge.current.latest?.direction ?? 0) >= 0;
-        ctx.fillStyle = up ? cUp : cDown;
-        ctx.fillRect(W + 1, y - 8, AXIS_W - 2, 16);
-        ctx.fillStyle = cBg; ctx.textAlign = 'left';
-        ctx.fillText(specRef.current ? formatPrice(price, specRef.current) : String(price), W + 5, y + 3.5);
+        ctx.font = axisFont; ctx.textAlign = 'left'; ctx.lineWidth = 1.5;
+        ctx.fillStyle = cBg; ctx.fillRect(W + 1, y - 10, AXIS_W - 2, 20); ctx.strokeStyle = up ? cUp : cDown; ctx.strokeRect(W + 1.75, y - 9.25, AXIS_W - 3.5, 18.5);
+        ctx.fillStyle = cText; ctx.fillText(specRef.current ? formatPrice(price, specRef.current) : String(price), W + 7, y + 4.5);
       }
 
-      // Color legend (bottom-left of the plot).
-      const lw = 120, lh = 6, lx = 10, ly = H - 14;
+      // Color legend (top-left of the plot, clear of the volume bars).
+      ctx.font = '10px sans-serif';
+      const lw = 120, lh = 6, lx = 12, ly = mobileRef.current && recordedOn() ? 44 : 38;
       // Dark plate: the size labels stay readable on any colour scheme.
       ctx.globalAlpha = .75; ctx.fillStyle = cBg; ctx.fillRect(lx - 5, ly - 15, lw + 10, lh + 19); ctx.globalAlpha = 1;
       for (let i = 0; i < lw; i++) { const [r, gg, bb] = colorFor(i / (lw - 1), c.pro.palette); ctx.fillStyle = `rgb(${r},${gg},${bb})`; ctx.fillRect(lx + i, ly, 1, lh); }
       ctx.fillStyle = cMuted; ctx.textAlign = 'left';
       ctx.fillText(compact(scaleLo), lx, ly - 3);
-      ctx.textAlign = 'right'; ctx.fillText(`${compact(norm)} USDT`, lx + lw, ly - 3);
+      ctx.textAlign = 'right'; ctx.fillText(`${compact(scaleHi)} USDT`, lx + lw, ly - 3);
 
       // ---- Right side: price-aligned order book ladder (COB) and session volume profile (SVP) ----
       if (ladderW) {
-        const lx0 = W + AXIS_W, rowH = H / rows, topIdx = Math.round(top / buffer.bucket) - 1;
+        // Thin heat rows are added up into rows tall enough for a number each.
+        const mono = 'ui-monospace, "Roboto Mono", Menlo, monospace', per = Math.max(1, Math.ceil(15 / (H / rows))), n = Math.ceil(rows / per), rowH = H / rows * per;
+        const lx0 = W + AXIS_W, topIdx = Math.round(top / buffer.bucket) - 1;
         ctx.fillStyle = cBg; ctx.fillRect(lx0, 0, ladderW, H + panelsH);
-        ctx.strokeStyle = cBorder; ctx.beginPath(); ctx.moveTo(lx0 + .5, 0); ctx.lineTo(lx0 + .5, H + panelsH); ctx.stroke();
-        let book: Column | undefined;
-        for (let i = N - 1; i >= 0; i--) { const cc = cols[i]; if (cc && !cc.gap && !cc.empty && !cc.priceOnly && cc.data.length) { book = cc; break; } }
-        const ref = book && Number.isFinite(book.price) ? book.price : price, pIdx = Math.floor(ref / buffer.bucket);
-        const live = !navOn() && !demo, bb = live ? dbg0.bestBid : null, ba = live ? dbg0.bestAsk : null;
-        const vals: number[] = []; let vmax = 0;
-        for (let r = 0; r < rows; r++) { const v = book ? buffer.groupedCell(book, topIdx - r * g, g) : 0; vals.push(v); vmax = Math.max(vmax, v); }
+        ctx.strokeStyle = cBorder; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(lx0 + .5, 0); ctx.lineTo(lx0 + .5, H + panelsH); ctx.stroke();
+        const book = bookNow, ref = book && Number.isFinite(book.price) ? book.price : price, pIdx = buffer.index(ref);
+        const asks = new Array<number>(n).fill(0), bids = new Array<number>(n).fill(0); let vmax = 0;
+        if (book) for (let r = 0; r < rows * g; r++) { const idx = topIdx - r, v = buffer.cell(book, idx), k = Math.floor(r / g / per); if (v > 0) { if (idx > pIdx || (idx === pIdx && ref < (pIdx + .5) * buffer.bucket)) asks[k]! += v; else bids[k]! += v; } }
+        for (let r = 0; r < n; r++) vmax = Math.max(vmax, asks[r]! + bids[r]!);
         ctx.save(); ctx.beginPath(); ctx.rect(lx0, 0, ladderW, H); ctx.clip();
-        ctx.font = `${Math.max(8, Math.min(10, rowH - 1))}px sans-serif`; ctx.textAlign = 'right';
-        const showNums = rowH >= 9, sizeRows = new Set(showNums ? [] : ladderLabelRows(vals.map((v, r) => { const idx = topIdx - r * g; return idx < pIdx || idx - g + 1 > pIdx ? v : 0; }), rowH));
-        const heat = colorLut(c.pro.palette), heatN = heat.length / 3 - 1;
-        for (let r = 0; r < rows; r++) {
-          const v = vals[r] ?? 0, idx = topIdx - r * g, y = r * rowH;
-          const rowLow = idx - g + 1, isBid = idx < pIdx, isAsk = rowLow > pIdx;
-          const isPriceRow = pIdx >= rowLow && pIdx <= idx;
-          const bestRow = (bb !== null && Math.floor(bb / buffer.bucket) >= rowLow && Math.floor(bb / buffer.bucket) <= idx) || (ba !== null && Math.floor(ba / buffer.bucket) >= rowLow && Math.floor(ba / buffer.bucket) <= idx);
-          if (isPriceRow) { ctx.globalAlpha = .25; ctx.fillStyle = cMuted; ctx.fillRect(lx0, y, cobW, Math.max(1, rowH)); ctx.globalAlpha = 1; }
-          if (v > 0 && vmax > 0 && (isBid || isAsk)) {
-            const len = Math.max(1, (cobW - 8) * Math.sqrt(v / vmax));
-            ctx.globalAlpha = .7; ctx.fillStyle = isBid ? cUp : cDown; ctx.fillRect(lx0 + 6, y + (rowH > 3 ? .5 : 0), len, Math.max(1, rowH - (rowH > 3 ? 1 : 0)));
-            ctx.globalAlpha = 1;
-            // The same colour this size has on the heatmap, so a red line leads straight to its number.
-            const hi = Math.round(scalePos(v, scaleLo, scaleHi, c.intensity) * heatN) * 3;
-            ctx.fillStyle = `rgb(${heat[hi]},${heat[hi + 1]},${heat[hi + 2]})`; ctx.fillRect(lx0 + 1, y, 4, Math.max(1, rowH));
-            if (showNums) { ctx.fillStyle = styles.getPropertyValue('--flow-text').trim(); ctx.fillText(compact(v), lx0 + cobW - 3, y + rowH / 2 + 3); }
-          }
-          if (bestRow) { ctx.strokeStyle = styles.getPropertyValue('--flow-text').trim(); ctx.lineWidth = 1; ctx.strokeRect(lx0 + 1.5, y + .5, cobW - 3, Math.max(1, rowH - 1)); }
+        ctx.font = `${Math.min(12, rowH - 3)}px ${mono}`; ctx.textAlign = 'left';
+        for (let r = 0; r < n && vmax > 0; r++) {
+          const a = asks[r]!, b = bids[r]!, v = a + b, y = r * rowH; if (!(v > 0)) continue;
+          const len = Math.max(2, (cobW - 4) * v / vmax), la = len * a / v;
+          ctx.fillStyle = cDown; ctx.fillRect(lx0 + 1, y, la, rowH + .5); ctx.fillStyle = cUp; ctx.fillRect(lx0 + 1 + la, y, len - la, rowH + .5);
+          ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillText(compact(v), lx0 + 5, y + rowH / 2 + 5); ctx.fillStyle = cText; ctx.fillText(compact(v), lx0 + 4, y + rowH / 2 + 4);
         }
-        // Thin rows: the biggest orders still get their size, on a dark tab so it reads over the bars.
-        if (sizeRows.size) {
-          ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'right';
-          for (const r of sizeRows) {
-            const text = compact(vals[r] ?? 0), tw = ctx.measureText(text).width, ty = Math.min(H - 20, Math.max(6, (r + .5) * rowH));
-            ctx.globalAlpha = .82; ctx.fillStyle = cBg; ctx.fillRect(lx0 + cobW - tw - 7, ty - 6, tw + 5, 12);
-            ctx.globalAlpha = 1; ctx.fillStyle = styles.getPropertyValue('--flow-text').trim(); ctx.fillText(text, lx0 + cobW - 4, ty + 3.5);
-          }
-        }
-        canvas.dataset['ladderRows'] = String(rows); canvas.dataset['ladderSizes'] = String(sizeRows.size); canvas.dataset['ladderRowH'] = rowH.toFixed(3);
+        canvas.dataset['ladderRows'] = String(n); canvas.dataset['ladderRowH'] = rowH.toFixed(3);
         if (c.pro.svp) {
           const sx0 = lx0 + cobW;
           if (Date.now() - profileAt >= 1000) {
@@ -740,38 +700,35 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
             const pool = (cols.at(-1)?.time ?? 0) - (cols[0]?.time ?? 0) > (buffer.columns.at(-1)?.time ?? 0) - (buffer.columns[0]?.time ?? 0) ? cols : buffer.columns;
             profile = sessionProfile(pool, buffer.bucket, navOn() ? (cols.at(-1)?.time ?? Date.now()) : Date.now());
           }
-          const rowsV = new Array<number>(rows).fill(0);
-          for (const [k, v] of profile.bins) { const r = Math.floor((topIdx - k) / g); if (r >= 0 && r < rows) rowsV[r] = (rowsV[r] ?? 0) + v; }
-          const pocRow = profile.poc === null ? -1 : Math.floor((topIdx - profile.poc) / g);
-          const pmax = Math.max(1, ...rowsV);
+          // Bars use the fine rows, so the profile keeps its shape; numbers add up the same rows as the book beside it.
+          const fine = new Array<number>(rows).fill(0), buy = new Array<number>(rows).fill(0), sums = new Array<number>(n).fill(0);
+          for (const [k, v] of profile.bins) { const r = Math.floor((topIdx - k) / g); if (r >= 0 && r < rows) { fine[r]! += v; buy[r]! += profile.buys.get(k) ?? 0; sums[Math.floor(r / per)]! += v; } }
+          const pmax = Math.max(1, ...fine), fh = H / rows;
           ctx.strokeStyle = cBorder; ctx.beginPath(); ctx.moveTo(sx0 + .5, 0); ctx.lineTo(sx0 + .5, H); ctx.stroke();
           for (let r = 0; r < rows; r++) {
-            const v = rowsV[r] ?? 0; if (!v) continue;
-            const y = r * rowH, len = Math.max(1, (svpW - 4) * v / pmax);
-            ctx.globalAlpha = r === pocRow ? 1 : .55; ctx.fillStyle = r === pocRow ? 'rgb(250,204,21)' : cMuted; ctx.fillRect(sx0 + 2, y + (rowH > 3 ? .5 : 0), len, Math.max(1, rowH - (rowH > 3 ? 1 : 0)));
-            ctx.globalAlpha = 1;
-            if (showNums && (r === pocRow || len > 24)) { ctx.fillStyle = styles.getPropertyValue('--flow-text').trim(); ctx.fillText(compact(v), sx0 + svpW - 3, y + rowH / 2 + 3); }
+            const v = fine[r]!; if (!(v > 0)) continue;
+            const len = Math.max(1, (svpW - 6) * v / pmax), ls = len * (1 - buy[r]! / v);
+            ctx.fillStyle = cDown; ctx.fillRect(sx0 + 2, r * fh, ls, fh + .5); ctx.fillStyle = cUp; ctx.fillRect(sx0 + 2 + ls, r * fh, len - ls, fh + .5);
           }
-          if (pocRow >= 0 && pocRow < rows) { ctx.strokeStyle = 'rgb(250,204,21)'; ctx.strokeRect(sx0 + 1.5, pocRow * rowH + .5, svpW - 3, Math.max(1, rowH - 1)); }
+          for (let r = 0; r < n; r++) if (sums[r]! > 0) { const text = compact(sums[r]!), y = r * rowH + rowH / 2; ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillText(text, sx0 + 6, y + 5); ctx.fillStyle = cText; ctx.fillText(text, sx0 + 5, y + 4); }
           canvas.dataset['poc'] = profile.poc === null ? '' : String((profile.poc + .5) * buffer.bucket);
         }
         ctx.restore();
-        ctx.font = '9px sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = cMuted;
-        ctx.globalAlpha = .9; ctx.fillStyle = cBg; ctx.fillRect(lx0 + 1, H - 13, ladderW - 2, 12); ctx.globalAlpha = 1; ctx.fillStyle = cMuted;
-        ctx.fillText(navOn() ? 'Book @ view time' : 'Book', lx0 + 3, H - 4);
-        if (c.pro.svp) ctx.fillText(profile.from !== null ? `SVP ${pad2(new Date(profile.from).getUTCHours())}:${pad2(new Date(profile.from).getUTCMinutes())}Z` : 'SVP —', lx0 + cobW + 3, H - 4);
+        ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = cMuted;
+        ctx.fillText(navOn() ? 'COB @ view' : 'COB', lx0 + 4, H + panelsH + 17);
+        if (c.pro.svp) ctx.fillText(profile.from !== null && !mobileRef.current ? `SVP from ${pad2(new Date(profile.from).getHours())}:${pad2(new Date(profile.from).getMinutes())}` : 'SVP', lx0 + cobW + 4, H + panelsH + 17);
       }
 
       // ---- Lower panels sharing the heatmap time axis: Volume, CVD, Order book imbalance ----
       if (panelsH) {
-        const pr2 = c.pro, list = (mobileRef.current ? ['volume', 'cvd', 'imbalance'] : (['volume', 'cvd', 'imbalance'] as const).filter(k => pr2[k])) as ('volume' | 'cvd' | 'imbalance')[];
+        const pr2 = c.pro, list = (mobileRef.current ? ['cvd', 'imbalance'] : (['cvd', 'imbalance'] as const).filter(k => pr2[k])) as ('cvd' | 'imbalance')[];
         const fk = `${N}:${cols[0]?.time}:${cols.at(-1)?.time}:${pr2.imbPct}:${pr2.cvdSession}`;
         // Flows cover only the built columns and refresh at most four times per second; drawing looks them up by time.
         if (fk !== flowsKey) {
           if (Date.now() - flowsAt >= 250 || !flows.length) { flows = columnFlows(cols, buffer.bucket, pr2.imbPct, pr2.cvdSession); flowAt = new Map(flows.map(f => [f.time, f])); flowsKey = fk; flowsAt = Date.now(); }
           else moreWork = true;
         }
-        const flowOf = (i: number) => { const col = cols[i]; return col ? flowAt.get(col.time) : undefined; };
+        const flowOf = (i: number) => { const col = cols[i]; return col && !col.empty ? flowAt.get(col.time) : undefined; };
         const ph = panelsH / list.length, first = Math.max(0, Math.floor(-x0 / colW));
         ctx.fillStyle = cBg; ctx.fillRect(0, H + 1, W + AXIS_W, panelsH - 1);
         list.forEach((kind, pi) => {
@@ -779,13 +736,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
           ctx.strokeStyle = cBorder; ctx.beginPath(); ctx.moveTo(0, py0 + .5); ctx.lineTo(W + AXIS_W, py0 + .5); ctx.stroke();
           ctx.save(); ctx.beginPath(); ctx.rect(0, py0, W, ph); ctx.clip();
           let label = '', valueText = '';
-          if (kind === 'volume') {
-            let vmax = 0; for (let i = first; i < N; i++) { const f = flowOf(i); if (f) vmax = Math.max(vmax, f.buy + f.sell); }
-            for (let i = first; i < N; i++) { const f = flowOf(i); if (!f || !vmax) continue;
-              const x = x0 + i * colW, hb = pH * f.buy / vmax, hs = pH * f.sell / vmax, base = pTop + pH, bw = Math.max(1, colW - (colW > 3 ? 1 : 0));
-              ctx.fillStyle = cUp; ctx.fillRect(x, base - hb, bw, hb); ctx.fillStyle = cDown; ctx.fillRect(x, base - hb - hs, bw, hs); }
-            const lf = flowOf(N - 1); label = 'Volume (buy / sell)'; valueText = lf ? compact(lf.buy + lf.sell) : '';
-          } else {
+          {
             const get = (f: ColumnFlow) => kind === 'cvd' ? f.cvd : f.imbalance;
             let lo = kind === 'imbalance' ? -1 : Infinity, hi = kind === 'imbalance' ? 1 : -Infinity;
             if (kind === 'cvd') for (let i = first; i < N; i++) { const f = flowOf(i); if (f && !f.empty) { lo = Math.min(lo, f.cvd); hi = Math.max(hi, f.cvd); } }
@@ -796,7 +747,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
             for (let i = first; i < N; i++) { const f = flowOf(i); const v = f && !f.empty ? get(f) : null;
               if (v === null || v === undefined) { on = false; continue; }
               const x = x0 + (i + .5) * colW, y = yOf(v); if (on) ctx.lineTo(x, y); else ctx.moveTo(x, y); on = true; last = v; }
-            ctx.lineWidth = 1.25; ctx.strokeStyle = kind === 'cvd' ? styles.getPropertyValue('--flow-text').trim() : (last ?? 0) >= 0 ? cUp : cDown; ctx.stroke();
+            ctx.lineWidth = 1.25; ctx.strokeStyle = kind === 'cvd' ? cText : (last ?? 0) >= 0 ? cUp : cDown; ctx.stroke();
             label = kind === 'cvd' ? `CVD${pr2.cvdSession ? ' (resets 00:00 UTC)' : ''}` : `Imbalance ±${pr2.imbPct}%`;
             valueText = last === null ? '—' : kind === 'cvd' ? `${last < 0 ? '−' : ''}${compact(Math.abs(last))}` : last.toFixed(2);
           }
@@ -807,10 +758,9 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         canvas.dataset['panels'] = list.join(',');
       }
 
-      // Collecting hint until one minute of history exists.
-      if (logicalN < 60) {
+      if (!bookNow && !navOn()) {
         ctx.fillStyle = cMuted; ctx.font = '12px sans-serif'; ctx.textAlign = 'center';
-        ctx.fillText(`Collecting data… ${(logicalN / 60).toFixed(1)} min`, W / 2, 18);
+        ctx.fillText('Collecting the order book…', HW / 2, 18);
       }
       // Unfinished decoding continues on the next frame instead of blocking this one.
       if (moreWork) dirty = true;
@@ -821,13 +771,9 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     let pulses = 0;
     // Phones redraw every 2 seconds to save battery; collection stays at one column per second.
     const pulse = setInterval(() => { if (mobileRef.current && ++pulses % 2) return; dirty = true; schedule(); }, COLUMN_MS);
-    centerRef.current = () => { view.current.center = fixture ? demoPrice : bridge.current.latest?.price ?? NaN; view.current.rows = heatFitRows(depthSpan || buffer.bucket * 150, buffer.bucket, controls.current.grouping); dirty = true; schedule(); };
+    centerRef.current = () => { view.current = { center: NaN, band: 0 }; userAt = 0; dirty = true; schedule(); };
     resetViewRef.current = () => {
-      // Use the reset grouping immediately, before React commits its settings update.
-      lastGrouping = HEATMAP_VIEW_DEFAULT.grouping;
-      userAt = 0;
-      fitted = false;
-      view.current = { center: fixture ? demoPrice : bridge.current.latest?.price ?? buffer.columns.at(-1)?.price ?? NaN, rows: heatFitRows(depthSpan || buffer.bucket * 150, buffer.bucket, lastGrouping) };
+      userAt = 0; view.current = { center: NaN, band: 0 };
       nav.current = { end: null, pendingCenter: false }; navKey = ''; shortKey = '';
       setLive(true); dirty = true; schedule();
     };
@@ -858,14 +804,15 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     // Positive dx (drag right) moves into the past; reaching the current time resumes live follow.
     const panTime = (dxPx: number) => {
       if (!dxPx) return;
-      const W = layout.W || canvas.getBoundingClientRect().width - AXIS_W, w = controls.current.windowMin, step = navStep(w);
-      const colW = heatColumnWidth(W, Math.round(w * 60 / step));
-      const next = (nav.current.end ?? Date.now()) - (dxPx / colW) * step * 1000;
+      const W = layout.HW || canvas.getBoundingClientRect().width - AXIS_W;
+      const next = (nav.current.end ?? Date.now()) - dxPx / W * controls.current.windowMin * 60000;
       if (next >= Date.now() - 500) { if (navOn()) goLive(); return; }
       if (!navOn()) setLive(false);
       nav.current.end = clampEnd(next); dirty = true; schedule();
     };
 
+    // Price zoom limits: a few rows up close, ten percent of the price far out.
+    const clampBand = (band: number) => Math.min((bridge.current.latest?.price ?? view.current.center) * .1, Math.max(buffer.bucket * 12, band));
     // Wheel: plot zooms time (window steps); price axis or pinch zooms price; Shift/sideways swipe scrolls time.
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
@@ -884,15 +831,10 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         return;
       }
       const H = layout.H || rect.height - AXIS_H; userAt = Date.now();
-      const c = controls.current, bs = buffer.bucket * c.grouping;
-      const band = view.current.rows * bs;
-      const top = view.current.center + band / 2;
-      const anchor = top - ((e.clientY - rect.top) / H) * band;
+      const { center: mid, band } = view.current, anchor = mid + band / 2 - ((e.clientY - rect.top) / H) * band;
       const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1);
-      const next = Math.min(heatMaxRows(bridge.current.latest?.price ?? demoPrice, buffer.bucket, c.grouping), Math.max(20, view.current.rows * Math.exp(dy * 0.0015)));
-      const k = next / view.current.rows;
-      view.current.center = anchor - (anchor - view.current.center) * k;
-      view.current.rows = next;
+      const next = clampBand(band * Math.exp(dy * 0.0015));
+      view.current = { center: anchor - (anchor - mid) * next / band, band: next };
       dirty = true; schedule();
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
@@ -900,12 +842,12 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     // Drag to pan the price range.
     let dragging = false, lastY = 0, lastX = 0, startX = 0, startY = 0, axis: '' | 'time' | 'price' = '';
     const touches = new Map<number, number>();
-    let pinchStart = 0, pinchRows = 0;
+    let pinchStart = 0, pinchBand = 0;
     const spread = () => { const ys = [...touches.values()]; return Math.abs((ys[0] ?? 0) - (ys[1] ?? 0)); };
     const onDown = (e: PointerEvent) => {
       if (e.pointerType === 'touch') {
         touches.set(e.pointerId, e.clientY);
-        if (touches.size === 2) { dragging = false; pinchStart = Math.max(10, spread()); pinchRows = view.current.rows; canvas.setPointerCapture(e.pointerId); return; }
+        if (touches.size === 2) { dragging = false; pinchStart = Math.max(10, spread()); pinchBand = view.current.band; canvas.setPointerCapture(e.pointerId); return; }
       }
       dragging = true; lastY = startY = e.clientY; lastX = startX = e.clientX; axis = ''; canvas.setPointerCapture(e.pointerId);
     };
@@ -914,7 +856,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         touches.set(e.pointerId, e.clientY);
         if (touches.size === 2) {
           // Pinch zooms the price range (fingers apart = fewer rows = zoom in).
-          view.current.rows = Math.min(heatMaxRows(bridge.current.latest?.price ?? demoPrice, buffer.bucket, controls.current.grouping), Math.max(20, pinchRows * pinchStart / Math.max(10, spread()))); userAt = Date.now();
+          view.current.band = clampBand(pinchBand * pinchStart / Math.max(10, spread())); userAt = Date.now();
           dirty = true; schedule(); return;
         }
       }
@@ -926,8 +868,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         }
         if (axis === 'time') { panTime(e.clientX - lastX); lastX = e.clientX; return; }
         const H = layout.H || canvas.getBoundingClientRect().height - AXIS_H; userAt = Date.now();
-        const c = controls.current, band = view.current.rows * buffer.bucket * c.grouping;
-        view.current.center += ((e.clientY - lastY) / H) * band;
+        view.current.center += ((e.clientY - lastY) / H) * view.current.band;
         lastY = e.clientY; dirty = true; schedule();
         return;
       }
@@ -964,13 +905,12 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         tip.textContent = `${new Date(hit.time).toISOString().replace('T', ' ').replace('Z', ' UTC')}\nPrice ${priceText}\nAggressive Buy ${bubbleNumber(buy)} ${unit === 'USDT' ? 'USDT' : symbol.replace(/USDT$/, '')}\nAggressive Sell ${bubbleNumber(sell)} ${unit === 'USDT' ? 'USDT' : symbol.replace(/USDT$/, '')}\nTrades: ${hit.trade.count ?? 'unavailable'}`;
         return;
       }
-      const c = controls.current, g = c.grouping, bs = buffer.bucket * g;
-      const rows = Math.min(Math.floor(heatMaxRows(bridge.current.latest?.price ?? view.current.center, buffer.bucket, g)), Math.max(20, Math.round(view.current.rows)));
-      const band = rows * bs, top = Math.ceil((view.current.center + band / 2) / bs) * bs;
-      const { cols, colW, x0 } = lastDraw;
+      const { cols, colW, x0, top, rows, g } = lastDraw;
       const ci = Math.floor((clientX - rect.left - x0) / colW);
       const r = Math.floor(((clientY - rect.top) / H) * rows);
-      const col = cols[ci];
+      // Right of "now" the cell shows the book as it stands.
+      const ahead = !navOn() && clientX - rect.left > (layout.HW || W);
+      const col = ahead ? [...cols].reverse().find(x => !x.gap && !x.empty && !x.priceOnly) : cols[ci];
       if (!col || clientX - rect.left > W || clientY - rect.top > H || r < 0 || r >= rows) { tip.style.display = 'none'; return; }
       const rowTop = Math.round(top / buffer.bucket) - 1 - r * g;
       const v = col.gap ? 0 : buffer.groupedCell(col, rowTop, g);
@@ -1029,7 +969,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
   });
   useEffect(() => () => heatmapUi.publish(null), []);
   const replayButton = (cls: string, icon: string) => <Button variant="ghost" size="sm" aria-pressed={replayOn} disabled={!recordedAvail && collected < 120} onClick={() => setReplayOn(v => { if (v) replayApi.current?.exit(); return !v; })} className={`${cls} ${replayOn ? 'bg-t-accent text-t-bg hover:bg-t-accent/90' : control}`}><History className={icon} />Replay</Button>;
-  return <div className={`heatmap-surface relative flex h-full w-full flex-col ${mobile || floating ? 'min-h-0' : 'min-h-80'}`} data-testid="heatmap">
+  return <div style={pro.palette === 'bookmap' ? { '--heat-bg': HEAT_LOOK.panel, '--heat-text': HEAT_LOOK.text, '--heat-grid': HEAT_LOOK.line } as CSSProperties : undefined} className={`heatmap-surface relative flex h-full w-full flex-col ${mobile || floating ? 'min-h-0' : 'min-h-80'}`} data-testid="heatmap">
     {mobile ? <div className="flex h-11 shrink-0 items-center gap-2 border-b border-t-border px-2 text-xs">
       <span className="min-w-0 flex-1 truncate font-semibold text-t-text">{symbol} · Heatmap · {windowLabel(windowMin)}</span>
       {!live && liveButton('h-10 px-3 text-xs')}
@@ -1056,7 +996,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       {historyError && <span role="alert" className="pointer-events-none absolute bottom-8 left-3 right-3 rounded bg-t-panel/95 px-2 py-1 text-xs text-t-warning">History could not load: {historyError}</span>}
       {recordedShown && <span data-testid="recorded-label" className="pointer-events-none absolute top-2 left-3 text-[10px] mobile:text-xs text-t-muted">{liveBinance ? 'Recorded history' : `Recorded history: Binance ${symbol}`}</span>}
       {admin && <span data-testid="recorder-status" className="pointer-events-none absolute top-6 left-3 text-[10px] text-t-muted tabular-nums">{status ? `Recorder: last ${status.last ? new Date(status.last).toLocaleTimeString('en-US', { hour12: false }) : '—'} · ${status.lastHour}/h · gaps>15s ${status.gaps} (max ${Math.round(status.maxGapSec)}s) · ${status.lastSource ?? '—'}` : 'Recorder: …'}</span>}
-      {priceOnlyFrom !== null && <span data-testid="price-only-label" className="pointer-events-none absolute text-[10px] mobile:text-xs text-t-muted" style={{ right: layoutBox.right, top: layoutBox.H - 20 }}>Price and trades only.{priceOnlyFrom > 0 ? ` Order book colors start at ${new Date(priceOnlyFrom).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false })}` : ''}</span>}
+      {priceOnlyFrom !== null && <span data-testid="price-only-label" className="pointer-events-none absolute text-[10px] mobile:text-xs text-t-muted" style={{ left: 12, top: 50 }}>Price and trades only.{priceOnlyFrom > 0 ? ` Order book colors start at ${new Date(priceOnlyFrom).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false })}` : ''}</span>}
       {layoutBox.panelsH > 0 && !mobile && <div role="separator" aria-label="Resize lower panels" aria-orientation="horizontal" className="absolute left-0 right-0 z-10 h-1.5 -translate-y-1/2 cursor-row-resize hover:bg-t-accent/40" style={{ top: layoutBox.H }}
         onPointerDown={e => { const startY = e.clientY, startH = pro.panelH; const el = e.currentTarget; el.setPointerCapture(e.pointerId);
           const move = (ev: PointerEvent) => setPro(p => ({ ...p, panelH: Math.min(400, Math.max(60, startH - (ev.clientY - startY))) }));

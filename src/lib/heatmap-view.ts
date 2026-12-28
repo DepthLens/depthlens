@@ -34,7 +34,8 @@ export function colorLut(palette: HeatPaletteId = 'classic'): Uint8Array {
 
 // Write one column's pixels into an RGBA buffer `width` pixels wide at column x (same rules as before:
 // grouped rows from the top bucket down, price-only transparent, gaps dim, tiny sizes transparent).
-export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col: Column, rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, palette: HeatPaletteId = 'classic', least = 0) {
+export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col: Column, rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, palette: HeatPaletteId = 'classic', least = 0, soft = false) {
+  if (soft) return fillSoftColumn(px, width, x, col, rows, topIdx, g, lo, hi, contrast, palette, least);
   const table = colorLut(palette), data = col.data, n = data.length;
   for (let r = 0; r < rows; r++) {
     let value = 0;
@@ -46,9 +47,29 @@ export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col:
   }
 }
 
+// Soft rows: a large size also tints the rows beside it, so a wall reads as one block with softer edges. Only the
+// picture is softened: a row never looks smaller than it is, and hover, walls and the book keep the exact sizes.
+export const SOFT_NEAR = .8, SOFT_FAR = .5;
+let tones = new Float32Array(0);
+function fillSoftColumn(px: Uint8ClampedArray, width: number, x: number, col: Column, rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, palette: HeatPaletteId, least: number) {
+  const table = colorLut(palette), data = col.data, n = data.length;
+  if (tones.length < rows + 4) tones = new Float32Array(rows + 4);
+  for (let r = -2; r < rows + 2; r++) {
+    let value = 0; const rowTop = topIdx - r * g;
+    for (let k = 0; k < g; k++) { const i = rowTop - k - col.origin; if (i >= 0 && i < n) value += data[i] ?? 0; }
+    tones[r + 2] = value > 0 && value >= least ? scalePos(value, lo, hi, contrast) : 0;
+  }
+  const alpha = col.priceOnly ? 0 : col.gap ? 70 : 255;
+  for (let r = 0; r < rows; r++) {
+    const i = r + 2, near = Math.max(tones[i - 1]!, tones[i + 1]!) * SOFT_NEAR, far = Math.max(tones[i - 2]!, tones[i + 2]!) * SOFT_FAR;
+    const t = Math.max(tones[i]!, near, far), li = Math.round(t * (LUT_SIZE - 1)) * 3, o = (r * width + x) * 4;
+    px[o] = table[li] ?? 0; px[o + 1] = table[li + 1] ?? 0; px[o + 2] = table[li + 2] ?? 0; px[o + 3] = t > 0 ? alpha : 0;
+  }
+}
+
 type Ctx2D = Pick<CanvasRenderingContext2D, 'createImageData' | 'putImageData'>;
 // Paint many slots with one ImageData per contiguous run of slots (one blit per run, not per column).
-export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, palette: HeatPaletteId = 'classic', least = 0): number {
+export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, palette: HeatPaletteId = 'classic', least = 0, soft = false): number {
   if (!todo.length || rows <= 0) return 0;
   todo.sort((a, b) => a.slot - b.slot);
   let runs = 0;
@@ -56,7 +77,7 @@ export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], ro
     let j = i + 1;
     while (j < todo.length && todo[j]!.slot === todo[j - 1]!.slot + 1) j++;
     const width = j - i, img = ctx.createImageData(width, rows);
-    for (let k = i; k < j; k++) fillColumn(img.data, width, k - i, todo[k]!.col, rows, topIdx, g, lo, hi, contrast, palette, least);
+    for (let k = i; k < j; k++) fillColumn(img.data, width, k - i, todo[k]!.col, rows, topIdx, g, lo, hi, contrast, palette, least, soft);
     ctx.putImageData(img, todo[i]!.slot, 0);
     runs++; i = j;
   }

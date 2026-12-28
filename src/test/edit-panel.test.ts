@@ -22,7 +22,7 @@ describe('Edit menu', () => {
     expect(resetToDefault('CVD', CVD_DEFAULT, { ...CVD_DEFAULT, mode: 'Candles', height: 0.3 })).toEqual({ ...CVD_DEFAULT, height: 0.3 });
     expect(resetToDefault('DOM', DOM_DEFAULT, { ...DOM_DEFAULT, rows: 40, width: 350 })).toEqual({ ...DOM_DEFAULT, width: 350 });
   });
-  it('Heatmap view defaults are the original screen defaults', () => {
-    expect(HEATMAP_VIEW_DEFAULT).toEqual({ intensity: 1, windowMin: 15, grouping: 1, minBubble: 10000, bubblesOn: true });
+  it('Heatmap opens on the last hour', () => {
+    expect(HEATMAP_VIEW_DEFAULT).toEqual({ intensity: 1, windowMin: 60, grouping: 1, minBubble: 10000, bubblesOn: true });
   });
 });

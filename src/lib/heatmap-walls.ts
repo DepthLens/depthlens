@@ -5,12 +5,13 @@ import { percentile, type Column } from './heatmap-data';
 export type WallStatus = 'active' | 'held' | 'pulled' | 'broken';
 export type WallSide = 'bid' | 'ask';
 export type Wall = { index: number; price: number; side: WallSide; start: number; lastSeen: number; size: number; peak: number; status: WallStatus; touched: boolean; endedAt: number | null; last: number; eaten: number; removed: number };
-export type WallSettings = { on: boolean; percentile: number; minMs: number; fadeMs: number; showPulled: boolean; showBroken: boolean };
+export type WallSettings = { on: boolean; percentile: number; minMs: number; fadeMs: number; showPulled: boolean; showBroken: boolean; look?: number };
 
 export const WALL_PERCENTILES = [0.5, 1, 2] as const; // top % of visible resting sizes
 export const WALL_MIN_TIMES = [30000, 120000, 300000] as const;
 export const WALL_FADES = [900000, 3600000, 14400000] as const;
-export const DEFAULT_WALLS: WallSettings = { on: true, percentile: 1, minMs: 120000, fadeMs: 3600000, showPulled: true, showBroken: true };
+// `look` marks settings saved since the lines became an extra to switch on; older saves start with them off once.
+export const DEFAULT_WALLS: WallSettings = { on: false, percentile: 1, minMs: 120000, fadeMs: 3600000, showPulled: true, showBroken: true, look: 2 };
 export const HEATMAP_WALLS_KEY = 'depthlens.heatmap.walls';
 export const WALL_INFO = 'Walls show where large orders are resting. They can be pulled or broken; they are context, not signals.';
 const HELD_AWAY_BUCKETS = 3;
@@ -20,12 +21,13 @@ export function restoreWallSettings(raw: string | null): WallSettings {
     const v = raw ? JSON.parse(raw) as Partial<WallSettings> : {};
     const pick = <T extends number>(list: readonly T[], x: unknown, d: T) => (list as readonly number[]).includes(x as number) ? x as T : d;
     return {
-      on: typeof v.on === 'boolean' ? v.on : DEFAULT_WALLS.on,
+      on: v.look === DEFAULT_WALLS.look && typeof v.on === 'boolean' ? v.on : DEFAULT_WALLS.on,
       percentile: pick(WALL_PERCENTILES, v.percentile, 1),
       minMs: pick(WALL_MIN_TIMES, v.minMs, 120000),
       fadeMs: pick(WALL_FADES, v.fadeMs, 3600000),
       showPulled: typeof v.showPulled === 'boolean' ? v.showPulled : true,
       showBroken: typeof v.showBroken === 'boolean' ? v.showBroken : true,
+      look: DEFAULT_WALLS.look!,
     };
   } catch { return { ...DEFAULT_WALLS }; }
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ROWS, type Column } from '@/lib/heatmap-data';
 import { CANDLE_MAX_BODY, candleBodyWidth, candleLabel, candleSeconds, heatCandles } from '@/lib/heatmap-candles';
-import { DEFAULT_PRO, ladderLabelRows, restoreProSettings } from '@/lib/heatmap-pro';
+import { DEFAULT_PRO, HEATMAP_LOOK, ladderLabelRows, restoreProSettings } from '@/lib/heatmap-pro';
 
 const col = (sec: number, price: number, extra: Partial<Column> = {}): Column => ({ time: sec * 1000, origin: 0, data: new Float32Array(ROWS), trades: new Map(), price, gap: false, ...extra });
 
@@ -39,13 +39,18 @@ describe('candles over the heatmap', () => {
 });
 
 describe('saved heatmap settings', () => {
-  it('starts with red as the largest, contrast 1 and candles off', () => {
-    expect(DEFAULT_PRO).toMatchObject({ palette: 'bookmap', contrast: 1, candles: false, candleSec: 0 });
-    expect(restoreProSettings(JSON.stringify({ svp: false }))).toMatchObject({ palette: 'bookmap', candles: false, svp: false });
+  it('starts with red as the largest, contrast 1, candles and soft rows on, extra markers and panels off', () => {
+    expect(DEFAULT_PRO).toMatchObject({ palette: 'bookmap', contrast: 1, candles: true, candleSec: 0, soft: true, volume: true, cvd: false, imbalance: false, pulled: false, iceberg: false, absorption: false });
+    expect(restoreProSettings(JSON.stringify({ svp: false }))).toMatchObject({ look: HEATMAP_LOOK, palette: 'bookmap', candles: true, svp: true });
+  });
+  it('a save from before the new look starts with it once; later choices are kept', () => {
+    const old = restoreProSettings(JSON.stringify({ palette: 'classic', candles: false, cvd: true, svp: false }));
+    expect(old).toMatchObject({ look: HEATMAP_LOOK, palette: 'bookmap', candles: true, cvd: false, svp: true });
+    expect(restoreProSettings(JSON.stringify({ ...old, palette: 'classic', candles: false, cvd: true }))).toMatchObject({ palette: 'classic', candles: false, cvd: true });
   });
   it('rejects unknown colours and intervals and clamps the contrast', () => {
-    expect(restoreProSettings(JSON.stringify({ palette: 'pink', candleSec: 7, contrast: 9 }))).toMatchObject({ palette: 'bookmap', candleSec: 0, contrast: 3 });
-    expect(restoreProSettings(JSON.stringify({ palette: 'classic', candles: true, candleSec: 60, contrast: 1.5 }))).toMatchObject({ palette: 'classic', candles: true, candleSec: 60, contrast: 1.5 });
+    expect(restoreProSettings(JSON.stringify({ look: HEATMAP_LOOK, palette: 'pink', candleSec: 7, contrast: 9 }))).toMatchObject({ palette: 'bookmap', candleSec: 0, contrast: 3 });
+    expect(restoreProSettings(JSON.stringify({ look: HEATMAP_LOOK, palette: 'classic', candles: true, candleSec: 60, contrast: 1.5 }))).toMatchObject({ palette: 'classic', candles: true, candleSec: 60, contrast: 1.5 });
   });
 });
 
