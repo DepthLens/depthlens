@@ -24,8 +24,24 @@ export function percentile(values: number[], p: number): number {
   return sorted[i]!;
 }
 
-// Near-black navy → dark blue → blue → cyan → green → yellow → orange → red → near-white (biggest walls).
-const STOPS: [number, [number, number, number]][] = [
+type Stops = readonly (readonly [number, readonly [number, number, number]])[];
+// The heatmap's one colour scale, from the smallest resting size (0) to the largest (1): black (empty or tiny) → grey →
+// soft white → yellow → orange → red. The white stays calmer than the red, so a wall is what the eye finds first.
+const HEAT_STOPS: Stops = [
+  [0, [10, 11, 13]],
+  [0.1, [15, 16, 18]],
+  [0.25, [31, 32, 35]],
+  [0.45, [82, 83, 86]],
+  [0.6, [172, 172, 168]],
+  [0.65, [184, 178, 132]],
+  [0.7, [200, 174, 34]],
+  [0.76, [214, 146, 22]],
+  [0.83, [224, 100, 18]],
+  [0.9, [228, 50, 22]],
+  [1, [226, 16, 24]],
+];
+// Near-black navy → blue → cyan → yellow → orange → near-white: the login page's and front page's drawings, not the terminal.
+const FRONT_STOPS: Stops = [
   [0, [8, 14, 24]],
   [0.15, [12, 32, 68]],
   [0.28, [18, 62, 130]],
@@ -36,50 +52,22 @@ const STOPS: [number, [number, number, number]][] = [
   [0.93, [255, 165, 0]],
   [1, [255, 255, 245]],
 ];
-// Colour schemes picked in Edit. Every one runs from the smallest resting size (0) to the largest (1).
-export const HEAT_PALETTE_IDS = ['bookmap', 'classic', 'literal'] as const;
-export type HeatPaletteId = typeof HEAT_PALETTE_IDS[number];
-export const HEAT_PALETTE_NAME: Record<HeatPaletteId, string> = { bookmap: 'Red = largest', classic: 'White = largest', literal: 'Red, yellow, black, white' };
-const PALETTES: Record<HeatPaletteId, [number, [number, number, number]][]> = {
-  classic: STOPS,
-  // Near-black slate → deep teal → teal blue → grey → olive yellow → orange brown → red → deep red.
-  bookmap: [
-    [0, [22, 28, 31]],
-    [0.05, [22, 37, 44]],
-    [0.25, [22, 67, 91]],
-    [0.45, [22, 97, 136]],
-    [0.6, [134, 147, 153]],
-    [0.65, [153, 156, 125]],
-    [0.7, [157, 160, 75]],
-    [0.75, [161, 164, 33]],
-    [0.8, [162, 145, 33]],
-    [0.85, [162, 118, 33]],
-    [0.9, [162, 73, 33]],
-    [0.95, [162, 30, 33]],
-    [1, [122, 30, 33]],
-  ],
-  // Largest red, then yellow, then black, smallest white.
-  literal: [
-    [0, [240, 243, 248]],
-    [0.36, [10, 10, 12]],
-    [0.5, [10, 10, 12]],
-    [0.74, [255, 216, 20]],
-    [0.86, [255, 150, 0]],
-    [1, [255, 26, 26]],
-  ],
-};
-export function colorFor(t: number, palette: HeatPaletteId = 'classic'): [number, number, number] {
-  const x = Math.min(1, Math.max(0, t)), STOPS = PALETTES[palette];
-  for (let i = 1; i < STOPS.length; i++) {
-    const [p1, c1] = STOPS[i]!;
+function mix(stops: Stops, t: number): [number, number, number] {
+  const x = Math.min(1, Math.max(0, t));
+  for (let i = 1; i < stops.length; i++) {
+    const [p1, c1] = stops[i]!;
     if (x <= p1) {
-      const [p0, c0] = STOPS[i - 1]!;
+      const [p0, c0] = stops[i - 1]!;
       const f = (x - p0) / (p1 - p0);
       return [0, 1, 2].map(k => Math.round(c0[k]! + (c1[k]! - c0[k]!) * f)) as [number, number, number];
     }
   }
-  return STOPS[STOPS.length - 1]![1];
+  return [...stops[stops.length - 1]![1]] as [number, number, number];
 }
+/** Colour of a resting size on the terminal's heatmap. */
+export const heatColor = (t: number) => mix(HEAT_STOPS, t);
+/** Colour scale of the login page's and front page's drawings. */
+export const colorFor = (t: number) => mix(FRONT_STOPS, t);
 
 export class HeatmapBuffer {
   bucket: number;

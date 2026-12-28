@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type CSSProperties, type MutableRefObject 
 import { Crosshair, History } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import { colorFor, COLUMN_MS, type Column, type HeatTrade } from '@/lib/heatmap-data';
+import { heatColor, COLUMN_MS, type Column, type HeatTrade } from '@/lib/heatmap-data';
 import { LONG_WINDOWS, loadRetentionStats, recordedOldestMs, retentionLine, setRecordedOldest, type RetentionStats, buildNavColumns, fillGaps, historyRange, loadRecorded, loadRecordedPage, loadRecorderStatus, pageEvery, pageSpanMs, peekRecordedPage, recordedEvery, snapshotsToColumns, thinColumns, type RecordedSnapshot, type RecorderStatus } from '@/lib/heatmap-recorded';
 import { SPHERE_CELL_PX, SPHERE_MAX_R, bubbleNumber, gatherSpheres, joinSpheres, sphereRadius, sphereReference, type SphereTrade } from '@/lib/heatmap-bubbles';
 import { DEFAULT_PRO, HEATMAP_PRO_KEY, balancedContrast, restoreProSettings, scaleRange, columnFlows, volumeBars, sessionProfile, replayAdvance, type ProSettings, type ColumnFlow } from '@/lib/heatmap-pro';
@@ -349,15 +349,12 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       // Live views leave room right of "now", where the book as it stands runs on; paused views use the whole width.
       const aheadW = navOn() ? 0 : Math.round(W * (mobileRef.current ? BOOK_AHEAD_PHONE : BOOK_AHEAD)), HW = W - aheadW;
       Object.assign(layout, { W, HW, H, panelsH, ladderW });
-      const styles = getComputedStyle(canvas);
-      // The red scale brings its own calm slate ground and side panels; the other colour sets keep the terminal's.
-      const own = c0.pro.palette === 'bookmap' ? HEAT_LOOK : null, css = (name: string) => styles.getPropertyValue(name).trim();
-      const cPlot = own?.plot ?? css('--heat-bg'), cBg = own?.panel ?? css('--heat-bg'), cText = own?.text ?? css('--flow-text');
-      const cMuted = own?.text ?? css('--heat-text'), cBorder = own?.line ?? css('--heat-grid');
-      const cUp = own?.up ?? css('--flow-up'), cDown = own?.down ?? css('--flow-down');
+      // Chart, price axis and side columns share the scale's own black, so they read as one ground.
+      const cBg = HEAT_LOOK.ground, cText = HEAT_LOOK.text;
+      const cMuted = HEAT_LOOK.text, cBorder = HEAT_LOOK.line;
+      const cUp = HEAT_LOOK.up, cDown = HEAT_LOOK.down;
       ctx.clearRect(0, 0, cssW, cssH);
       ctx.fillStyle = cBg; ctx.fillRect(0, 0, cssW, cssH);
-      ctx.fillStyle = cPlot; ctx.fillRect(0, 0, W, H);
 
       const c = controls.current;
       const dbg0 = orderBook.debug();
@@ -396,12 +393,12 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
           }
         }
         const sr = scaleRange(values, c.pro.lowCut, c.pro.highCut); scaleLo = sr.lo; scaleHi = sr.hi; normAt = Date.now();
-        scaleTone = own ? balancedContrast(values, sr.lo, sr.hi, 1) : 1;
+        scaleTone = balancedContrast(values, sr.lo, sr.hi, 1);
       }
       const tone = Math.min(3, Math.max(.2, c.intensity * scaleTone));
       // The first row lies just below `top`, so it holds the bucket that ends there.
       const topIdx0 = Math.round(top / buffer.bucket) - 1, stepMs = stepMsCur;
-      const key = `${top}:${rows}:${g}:${scaleLo}:${scaleHi}:${tone}:${c.pro.palette}:${c.pro.soft}:${c.pro.lowCut}:${c.pro.highCut}:${c.pro.minRow}:${c.pro.restSec}:${stepMs}:${buffer.bucket}`;
+      const key = `${top}:${rows}:${g}:${scaleLo}:${scaleHi}:${tone}:${c.pro.soft}:${c.pro.lowCut}:${c.pro.highCut}:${c.pro.minRow}:${c.pro.restSec}:${stepMs}:${buffer.bucket}`;
       const rebuild = key !== cacheKey || off.height !== rows;
       if (off.height !== rows) off.height = rows;
       const firstTime = cols[0]?.time ?? 0;
@@ -420,7 +417,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         paintedTimes[slot] = col.time; paintedKind[slot] = kind; paintedData[slot] = data;
         todo.push({ slot, col });
       }
-      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, tone, c.pro.palette, c.pro.minRow, c.pro.soft);
+      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, tone, c.pro.minRow, c.pro.soft);
       cacheKey = key;
       lastDraw = { cols, colW, x0, top, rows, g };
       ctx.imageSmoothingEnabled = false; offCtx.imageSmoothingEnabled = false;
@@ -431,7 +428,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       // Right of "now" the current book runs on until it changes, fading out at the axis.
       if (aheadW && bookNow && (demo || Date.now() - bookNow.time < 30000)) {
         ctx.drawImage(off, slotOf(bookNow), 0, 1, rows, HW, 0, aheadW, H);
-        const fade = ctx.createLinearGradient(W - 22, 0, W, 0); fade.addColorStop(0, own ? HEAT_LOOK.fade : 'rgba(0,0,0,0)'); fade.addColorStop(1, cBg);
+        const fade = ctx.createLinearGradient(W - 22, 0, W, 0); fade.addColorStop(0, HEAT_LOOK.fade); fade.addColorStop(1, cBg);
         ctx.fillStyle = fade; ctx.fillRect(W - 22, 0, 22, H);
       }
       // Dashed time grid over the heat, on round clock times, running on past "now".
@@ -439,7 +436,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       const tEnd = tStart + (W - x0) / colW * stepMs, dayTurns = new Date(tStart).toDateString() !== new Date(tEnd).toDateString(), withDate = c.windowMin >= 240 || dayTurns;
       const tickMs = clockStep((withDate ? 104 : 88) / colW * stepMs), zone = new Date(tStart).getTimezoneOffset() * 60000, ticks: number[] = [];
       for (let t = Math.ceil((tStart - zone) / tickMs) * tickMs + zone; t <= tEnd; t += tickMs) ticks.push(t);
-      ctx.save(); ctx.setLineDash([3, 4]); ctx.lineWidth = 1; ctx.strokeStyle = own ? HEAT_LOOK.grid : cBorder;
+      ctx.save(); ctx.setLineDash([3, 4]); ctx.lineWidth = 1; ctx.strokeStyle = HEAT_LOOK.grid;
       for (const t of ticks) { const x = Math.round(xOf(t)) + .5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
       ctx.restore();
       // Wall lines: large resting orders that persisted, with Held / Pulled / Broken outcomes.
@@ -464,8 +461,8 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
           if ((w.status === 'pulled' && !ws.showPulled) || (w.status === 'broken' && !ws.showBroken)) continue;
           const alpha = wallAlpha(w, nowT, ws.fadeMs), full = wallWidth(w.peak, wallThr);
           // Where red means size, the line runs thinner along the top of its row, so the row's own colour is never covered.
-          const beside = c.pro.palette !== 'classic', lw = beside ? Math.max(1, full / 2) : full;
-          const y = beside ? priceToY((Math.floor(w.index / g) + 1) * bs, top, band, H) - lw / 2 - 1 : Math.round(priceToY(w.price, top, band, H)) + .5;
+          const lw = Math.max(1, full / 2);
+          const y = priceToY((Math.floor(w.index / g) + 1) * bs, top, band, H) - lw / 2 - 1;
           if (alpha <= .02 || y < 0 || y > H) continue;
           const xa = Math.max(0, xAt(w.start)), xb = w.endedAt === null ? W : Math.min(W, xAt(w.endedAt));
           const color = w.status === 'broken' ? cMuted : w.side === 'bid' ? cUp : cDown;
@@ -505,7 +502,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
           markerHits.push({ x, y, m });
           ctx.globalAlpha = .95; ctx.lineWidth = 1; ctx.strokeStyle = cBg;
           if (m.kind === 'pulled') { ctx.fillStyle = cMuted; ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.fillStyle = cBg; ctx.fillText('P', x, y + 3); }
-          else if (m.kind === 'iceberg') { ctx.fillStyle = styles.getPropertyValue('--flow-text').trim(); ctx.beginPath(); ctx.moveTo(x, y - 6); ctx.lineTo(x + 6, y); ctx.lineTo(x, y + 6); ctx.lineTo(x - 6, y); ctx.closePath(); ctx.fill(); ctx.stroke(); }
+          else if (m.kind === 'iceberg') { ctx.fillStyle = cText; ctx.beginPath(); ctx.moveTo(x, y - 6); ctx.lineTo(x + 6, y); ctx.lineTo(x, y + 6); ctx.lineTo(x - 6, y); ctx.closePath(); ctx.fill(); ctx.stroke(); }
           else { const up = m.side === 'sell'; ctx.fillStyle = up ? cUp : cDown; ctx.beginPath(); if (up) { ctx.moveTo(x, y - 6); ctx.lineTo(x + 6, y + 5); ctx.lineTo(x - 6, y + 5); } else { ctx.moveTo(x, y + 6); ctx.lineTo(x + 6, y - 5); ctx.lineTo(x - 6, y - 5); } ctx.closePath(); ctx.fill(); ctx.stroke(); }
         }
         ctx.restore();
@@ -668,7 +665,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       const lw = 120, lh = 6, lx = 12, ly = mobileRef.current && recordedOn() ? 44 : 38;
       // Dark plate: the size labels stay readable on any colour scheme.
       ctx.globalAlpha = .75; ctx.fillStyle = cBg; ctx.fillRect(lx - 5, ly - 15, lw + 10, lh + 19); ctx.globalAlpha = 1;
-      for (let i = 0; i < lw; i++) { const [r, gg, bb] = colorFor(i / (lw - 1), c.pro.palette); ctx.fillStyle = `rgb(${r},${gg},${bb})`; ctx.fillRect(lx + i, ly, 1, lh); }
+      for (let i = 0; i < lw; i++) { const [r, gg, bb] = heatColor(i / (lw - 1)); ctx.fillStyle = `rgb(${r},${gg},${bb})`; ctx.fillRect(lx + i, ly, 1, lh); }
       ctx.fillStyle = cMuted; ctx.textAlign = 'left';
       ctx.fillText(compact(scaleLo), lx, ly - 3);
       ctx.textAlign = 'right'; ctx.fillText(`${compact(scaleHi)} USDT`, lx + lw, ly - 3);
@@ -969,7 +966,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
   });
   useEffect(() => () => heatmapUi.publish(null), []);
   const replayButton = (cls: string, icon: string) => <Button variant="ghost" size="sm" aria-pressed={replayOn} disabled={!recordedAvail && collected < 120} onClick={() => setReplayOn(v => { if (v) replayApi.current?.exit(); return !v; })} className={`${cls} ${replayOn ? 'bg-t-accent text-t-bg hover:bg-t-accent/90' : control}`}><History className={icon} />Replay</Button>;
-  return <div style={pro.palette === 'bookmap' ? { '--heat-bg': HEAT_LOOK.panel, '--heat-text': HEAT_LOOK.text, '--heat-grid': HEAT_LOOK.line } as CSSProperties : undefined} className={`heatmap-surface relative flex h-full w-full flex-col ${mobile || floating ? 'min-h-0' : 'min-h-80'}`} data-testid="heatmap">
+  return <div style={{ '--heat-bg': HEAT_LOOK.ground, '--heat-text': HEAT_LOOK.text, '--heat-grid': HEAT_LOOK.line } as CSSProperties} className={`heatmap-surface relative flex h-full w-full flex-col ${mobile || floating ? 'min-h-0' : 'min-h-80'}`} data-testid="heatmap">
     {mobile ? <div className="flex h-11 shrink-0 items-center gap-2 border-b border-t-border px-2 text-xs">
       <span className="min-w-0 flex-1 truncate font-semibold text-t-text">{symbol} · Heatmap · {windowLabel(windowMin)}</span>
       {!live && liveButton('h-10 px-3 text-xs')}

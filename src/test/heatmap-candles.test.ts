@@ -39,18 +39,24 @@ describe('candles over the heatmap', () => {
 });
 
 describe('saved heatmap settings', () => {
-  it('starts with red as the largest, contrast 1, candles and soft rows on, extra markers and panels off', () => {
-    expect(DEFAULT_PRO).toMatchObject({ palette: 'bookmap', contrast: 1, candles: true, candleSec: 0, soft: true, volume: true, cvd: false, imbalance: false, pulled: false, iceberg: false, absorption: false });
-    expect(restoreProSettings(JSON.stringify({ svp: false }))).toMatchObject({ look: HEATMAP_LOOK, palette: 'bookmap', candles: true, svp: true });
+  it('starts with contrast 1, candles and soft rows on, extra markers and panels off', () => {
+    expect(DEFAULT_PRO).toMatchObject({ contrast: 1, candles: true, candleSec: 0, soft: true, volume: true, cvd: false, imbalance: false, pulled: false, iceberg: false, absorption: false });
+    expect(restoreProSettings(JSON.stringify({ svp: false }))).toMatchObject({ look: HEATMAP_LOOK, candles: true, svp: true });
   });
   it('a save from before the new look starts with it once; later choices are kept', () => {
-    const old = restoreProSettings(JSON.stringify({ palette: 'classic', candles: false, cvd: true, svp: false }));
-    expect(old).toMatchObject({ look: HEATMAP_LOOK, palette: 'bookmap', candles: true, cvd: false, svp: true });
-    expect(restoreProSettings(JSON.stringify({ ...old, palette: 'classic', candles: false, cvd: true }))).toMatchObject({ palette: 'classic', candles: false, cvd: true });
+    const old = restoreProSettings(JSON.stringify({ candles: false, cvd: true, svp: false }));
+    expect(old).toMatchObject({ look: HEATMAP_LOOK, candles: true, cvd: false, svp: true });
+    expect(restoreProSettings(JSON.stringify({ ...old, candles: false, cvd: true }))).toMatchObject({ candles: false, cvd: true });
   });
-  it('rejects unknown colours and intervals and clamps the contrast', () => {
-    expect(restoreProSettings(JSON.stringify({ look: HEATMAP_LOOK, palette: 'pink', candleSec: 7, contrast: 9 }))).toMatchObject({ palette: 'bookmap', candleSec: 0, contrast: 3 });
-    expect(restoreProSettings(JSON.stringify({ look: HEATMAP_LOOK, palette: 'classic', candles: true, candleSec: 60, contrast: 1.5 }))).toMatchObject({ palette: 'classic', candles: true, candleSec: 60, contrast: 1.5 });
+  it('a browser that saved one of the earlier colour sets keeps its other choices and loses the colour set', () => {
+    for (const palette of ['bookmap', 'classic', 'literal']) {
+      const s = restoreProSettings(JSON.stringify({ look: HEATMAP_LOOK, palette, contrast: 1.4, candles: false }));
+      expect(s).toMatchObject({ contrast: 1.4, candles: false }); expect('palette' in s).toBe(false);
+    }
+  });
+  it('rejects unknown intervals and clamps the contrast', () => {
+    expect(restoreProSettings(JSON.stringify({ look: HEATMAP_LOOK, candleSec: 7, contrast: 9 }))).toMatchObject({ candleSec: 0, contrast: 3 });
+    expect(restoreProSettings(JSON.stringify({ look: HEATMAP_LOOK, candles: true, candleSec: 60, contrast: 1.5 }))).toMatchObject({ candles: true, candleSec: 60, contrast: 1.5 });
   });
 });
 

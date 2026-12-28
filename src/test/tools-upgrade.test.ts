@@ -137,7 +137,7 @@ describe('heatmap', () => {
   });
   it('leaves rows under the chosen size empty', () => {
     const px = new Uint8ClampedArray(3 * 4);
-    fillColumn(px, 1, 0, col(0, [100, 500, 900]), 3, 2, 1, 0, 1000, 1, 'classic', 400);
+    fillColumn(px, 1, 0, col(0, [100, 500, 900]), 3, 2, 1, 0, 1000, 1, 400);
     expect([px[3], px[7], px[11]]).toEqual([255, 255, 0]);
   });
   it('tells traded size from cancelled size', () => {

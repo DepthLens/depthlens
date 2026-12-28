@@ -1,11 +1,11 @@
 // Browser-safe rules for the professional heatmap: colour scaling, ladder/profile rows,
 // lower-panel series (volume, CVD, imbalance) and saved settings. No sockets, no React.
-import { HEAT_PALETTE_IDS, percentile, type Column, type HeatPaletteId } from './heatmap-data';
+import { percentile, type Column } from './heatmap-data';
 import { HEAT_CANDLE_SECS } from './heatmap-candles';
 import { REST_TIMES } from './heatmap-rest';
 
 export type ProSettings = {
-  look: number; palette: HeatPaletteId; contrast: number; soft: boolean; candles: boolean; candleSec: number;
+  look: number; contrast: number; soft: boolean; candles: boolean; candleSec: number;
   lowCut: number; highCut: number; minRow: number; restSec: number; autoFit: boolean;
   ladder: boolean; svp: boolean; tape: boolean; tapeMin: number; tapeBig: number;
   volume: boolean; cvd: boolean; imbalance: boolean; panelH: number; cvdSession: boolean; imbPct: number;
@@ -14,13 +14,13 @@ export type ProSettings = {
 /** Raised when the heatmap's standard look changes, so a browser that saved the older look gets the new one once. */
 export const HEATMAP_LOOK = 2;
 export const DEFAULT_PRO: ProSettings = {
-  look: HEATMAP_LOOK, palette: 'bookmap', contrast: 1, soft: true, candles: true, candleSec: 0,
+  look: HEATMAP_LOOK, contrast: 1, soft: true, candles: true, candleSec: 0,
   lowCut: 5, highCut: 99.5, minRow: 0, restSec: 0, autoFit: true,
   ladder: true, svp: true, tape: false, tapeMin: 0, tapeBig: 100000,
   volume: true, cvd: false, imbalance: false, panelH: 150, cvdSession: true, imbPct: 0.1,
   pulled: false, iceberg: false, absorption: false, bubbleText: 250000,
 };
-const LOOK_KEYS = ['palette', 'contrast', 'soft', 'candles', 'candleSec', 'lowCut', 'highCut', 'autoFit', 'ladder', 'svp', 'volume', 'cvd', 'imbalance', 'pulled', 'iceberg', 'absorption'] as const;
+const LOOK_KEYS = ['contrast', 'soft', 'candles', 'candleSec', 'lowCut', 'highCut', 'autoFit', 'ladder', 'svp', 'volume', 'cvd', 'imbalance', 'pulled', 'iceberg', 'absorption'] as const;
 export const HEATMAP_PRO_KEY = 'depthlens.heatmap.pro';
 export const IMB_PCTS = [0.05, 0.1, 0.25, 0.5] as const;
 export const DEPTH_NOTE = 'Depth is limited to what the exchange provides (about 1000 price levels on Binance). Markers show order-book behaviour; they are context, not signals.';
@@ -36,7 +36,6 @@ export function restoreProSettings(raw: string | null): ProSettings {
     }
     if (v.look !== HEATMAP_LOOK) for (const k of LOOK_KEYS) (out as Record<string, unknown>)[k] = DEFAULT_PRO[k];
     out.look = HEATMAP_LOOK;
-    if (!HEAT_PALETTE_IDS.includes(out.palette)) out.palette = DEFAULT_PRO.palette;
     if (!(HEAT_CANDLE_SECS as readonly number[]).includes(out.candleSec)) out.candleSec = DEFAULT_PRO.candleSec;
     if (!(REST_TIMES as readonly number[]).includes(out.restSec)) out.restSec = DEFAULT_PRO.restSec;
     out.minRow = Math.max(0, out.minRow);
@@ -58,7 +57,7 @@ export const HEAT_GAMMA = 2.4;
 export function scalePos(value: number, lo: number, hi: number, contrast: number): number {
   if (!(value > 0)) return 0;
   const t = clamp((Math.log1p(value) - Math.log1p(lo)) / Math.max(1e-9, Math.log1p(hi) - Math.log1p(lo)), 0, 1);
-  // Gamma > 1 keeps ordinary depth dark blue; only the heavy tail (walls) reaches yellow/red/white.
+  // Gamma > 1 keeps ordinary depth dark; only the heavy tail (walls) reaches yellow, orange and red.
   return Math.pow(t, HEAT_GAMMA / clamp(contrast, 0.2, 3));
 }
 

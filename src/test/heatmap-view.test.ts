@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { colorFor, ROWS, type Column } from '@/lib/heatmap-data';
-import { RecordedDecodeCache, capBubbles, colorLut, fillColumn, viewSlots, windowSlotCount } from '@/lib/heatmap-view';
+import { heatColor, ROWS, type Column } from '@/lib/heatmap-data';
+import { RecordedDecodeCache, capBubbles, fillColumn, heatLut, viewSlots, windowSlotCount } from '@/lib/heatmap-view';
 import { snapshotsToColumns, type RecordedSnapshot } from '@/lib/heatmap-recorded';
 
 const row = (t: number): RecordedSnapshot => ({ ts: new Date(t).toISOString(), source: 'binance', mid: 100, step: 1, base: 25, bids: Array(75).fill(1), asks: Array(75).fill(1), trade_levels: [[100, 1, 0, 1, 0]], price_points: [[0, 100]] });
@@ -30,9 +30,9 @@ describe('heatmap view (screen-sized loading)', () => {
     expect(viewSlots(390, 2880).visible).toBe(131);
   });
   it('palette lookup matches the colour scale within one level', () => {
-    const lut = colorLut();
+    const lut = heatLut();
     for (const t of [0, .1, .33, .5, .77, 1]) {
-      const i = Math.round(t * 4095) * 3, [r, g, b] = colorFor(t);
+      const i = Math.round(t * 4095) * 3, [r, g, b] = heatColor(t);
       expect(Math.abs((lut[i] ?? 0) - r)).toBeLessThanOrEqual(1);
       expect(Math.abs((lut[i + 1] ?? 0) - g)).toBeLessThanOrEqual(1);
       expect(Math.abs((lut[i + 2] ?? 0) - b)).toBeLessThanOrEqual(1);

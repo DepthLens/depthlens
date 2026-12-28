@@ -1,9 +1,9 @@
 // Canvas pieces of the heatmap that have a fixed look: ground colours, shaded trade spheres and candles.
 // Browser-only at call time (a sphere picture is made once per colour), no React and no sockets.
 
-/** Ground, side panels and text used with the slate → teal → yellow → red scale. */
+/** One ground (the black the colour scale starts from) for chart, axis and side columns, with its text and lines. */
 export const HEAT_LOOK = {
-  plot: 'rgb(22,28,31)', panel: 'rgb(29,40,43)', fade: 'rgba(29,40,43,0)', text: 'rgb(214,221,224)', line: 'rgba(150,168,176,.28)', grid: 'rgba(205,213,217,.5)',
+  ground: 'rgb(10,11,13)', fade: 'rgba(10,11,13,0)', text: 'rgb(214,221,224)', line: 'rgba(170,176,186,.26)', grid: 'rgba(205,213,217,.5)',
   up: 'rgb(46,204,113)', down: 'rgb(231,76,60)',
 } as const;
 
