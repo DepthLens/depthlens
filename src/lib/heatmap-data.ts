@@ -40,7 +40,7 @@ const HEAT_STOPS: Stops = [
   [0.9, [228, 50, 22]],
   [1, [226, 16, 24]],
 ];
-// Near-black navy → blue → cyan → yellow → orange → near-white: the login page's and front page's drawings, not the terminal.
+// Near-black navy → blue → cyan → yellow → orange → near-white: the login page's drawing, not the terminal or the front page.
 const FRONT_STOPS: Stops = [
   [0, [8, 14, 24]],
   [0.15, [12, 32, 68]],
@@ -66,7 +66,7 @@ function mix(stops: Stops, t: number): [number, number, number] {
 }
 /** Colour of a resting size on the terminal's heatmap. */
 export const heatColor = (t: number) => mix(HEAT_STOPS, t);
-/** Colour scale of the login page's and front page's drawings. */
+/** Colour scale of the login page's drawing. */
 export const colorFor = (t: number) => mix(FRONT_STOPS, t);
 
 export class HeatmapBuffer {

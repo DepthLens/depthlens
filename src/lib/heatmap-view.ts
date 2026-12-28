@@ -33,7 +33,7 @@ function lutOf(scale: Scale): Uint8Array {
   return out;
 }
 export const heatLut = () => lutOf(heatColor);
-/** The login page's and front page's scale. */
+/** The login page's scale. */
 export const colorLut = () => lutOf(colorFor);
 
 // Write one column's pixels into an RGBA buffer `width` pixels wide at column x (same rules as before:

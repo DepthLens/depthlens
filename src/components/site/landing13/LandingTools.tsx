@@ -84,11 +84,11 @@ export function LandingTools() {
         n="02"
         kicker="Order book"
         title="Where orders sit, and what is waiting now."
-        text="The Heatmap draws resting limit orders over time, brighter where more is waiting. Trades show as bubbles sized by their value, buys green on top, sells red below. Wall lines mark the large orders and say whether they held, were pulled or broke."
+        text="The Heatmap draws resting limit orders over time, from black through white, yellow and orange to red where the most is waiting. Trades show as bubbles sized by their value, buys green, sells red. Wall lines mark the large orders and say whether they held, were pulled or broke."
       >
         <Fig
           chart="heat"
-          label="Demo order-book heatmap: resting orders as lines over time, an ask wall at 64,300 and a bid wall at 64,105 with wall labels, the price line with trade bubbles, and a Time and Sales list on the right."
+          label="Demo order-book heatmap: resting orders as lines over time, an ask wall at 64,300 and a bid wall at 64,105 with wall labels, candles with trade bubbles, and a Time and Sales list on the right."
         />
         <Caps
           items={[

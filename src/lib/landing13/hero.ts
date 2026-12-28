@@ -1,9 +1,9 @@
 /* DepthLens landing — HERO. Price climbs into a sell wall at 64,500, buyers hit it, it holds, price turns.
-   The background is a crisp order book drawn the terminal's way (heat13 engine: $1 rows, colour scale,
-   log scale), one image column per few px and one image row per screen pixel. No blur, no glow.
-   Typed port of the approved v13 preview; frames are pixel-identical to it (checked at every figure size, dpr 1 and 2). */
+   The background is an order book drawn by the terminal's own code (./field): its colour scale, near-black ground,
+   soft rows, trade spheres and candles. */
+import { sphereRadius } from "@/lib/heatmap-bubbles";
+import { HEAT_LOOK, drawCandle, drawSphere, paintField, sizeAt } from "./field";
 import * as DL from "./kit";
-import * as H from "./heat";
 const { clamp, lerp, sstep, easeOut, hash, rgba, font } = DL;
 const fmt = (v: number) => DL.fmtInt(v);
 const fmtP = (v: number) => DL.fmtPrice(v, 1);
@@ -13,17 +13,13 @@ const COL: {
   soft: string;
   muted: string;
   faint: string;
-  up: RGB;
-  down: RGB;
   gold: RGB;
 } = {
-  bg: "#0b0d11",
+  bg: HEAT_LOOK.ground,
   text: "#e9ebef",
   soft: "rgba(233,235,239,0.80)",
   muted: "rgba(233,235,239,0.55)",
   faint: "rgba(233,235,239,0.34)",
-  up: [56, 186, 138],
-  down: [226, 98, 108],
   gold: [245, 197, 24],
 };
 
@@ -86,6 +82,7 @@ const STORY_TRADES: StoryTrade[][] = [
   [[0.45, 2, 0.4]],
 ];
 const TOUCH = { s: 11, j: 0 };
+const FULL_BTC = 22; // the story's largest trade is drawn at full size, the others by their volume against it
 
 const tuple = (a: Bar4) => ({ o: a[0], h: a[1], l: a[2], c: a[3] });
 function pathIn(a: Bar4, u: number, seed: number) {
@@ -173,7 +170,9 @@ function buildHero(w: number, h: number) {
     const u = ((c % L.cpb) + 0.5) / L.cpb;
     path[c] = pathIn(barAt(bi), u, bi * 3);
   }
-  const pTop = Math.ceil(L.pOfY(0)) + 2,
+  // joined rows are $6; their edges sit so that the wall at 64,500 fills one of them
+  const g = 3;
+  const pTop = WALL + 4 + 6 * Math.ceil((L.pOfY(0) - WALL) / 6),
     pBot = Math.floor(L.pOfY(h)) - 2;
   // $2 rows, like the terminal's grouping at this zoom
   const BK = 2;
@@ -243,32 +242,7 @@ function buildHero(w: number, h: number) {
     const cf = 0.9 + 0.2 * rnd();
     for (let r = 0; r < R; r++) q[c * R + r]! *= cf * (0.86 + 0.28 * rnd());
   }
-  // image: one column per book column, one row per screen pixel
-  const rows = Math.ceil(h);
-  const cv = DL.canvas(cols, rows);
-  const x = cv.getContext("2d");
-  const img = x!.createImageData(cols, rows);
-  const d = img.data;
-  const bg = [5, 11, 24];
-  for (let yy = 0; yy < rows; yy++) {
-    const r = rowOf(L.pOfY(yy + 0.5));
-    for (let c = 0; c < cols; c++) {
-      const v = r >= 0 && r < R ? q[c * R + r] : 0;
-      const o = (yy * cols + c) * 4;
-      if (v! < 0.04) {
-        d[o] = bg[0]!;
-        d[o + 1] = bg[1]!;
-        d[o + 2] = bg[2]!;
-      } else {
-        const li = Math.round(H.scalePos(v!) * (H.LUT_N - 1)) * 3;
-        d[o] = H.LUT[li]!;
-        d[o + 1] = H.LUT[li + 1]!;
-        d[o + 2] = H.LUT[li + 2]!;
-      }
-      d[o + 3] = 255;
-    }
-  }
-  x!.putImageData(img, 0, 0);
+  const field = paintField(DL.canvas, q, cols, R, g, WALL);
   // history trades: mostly small, a few larger; aggregated per column like the terminal
   const preTrades: { i: number; u: number; p: number; size: number; buy: number }[] = [];
   for (let i = first; i < 0; i++) {
@@ -281,7 +255,7 @@ function buildHero(w: number, h: number) {
       preTrades.push({ i, u, p: pathIn(b, u, i * 3), size, buy });
     }
   }
-  return { L, first, preCount, cols, field: cv, q, R, rowOf, path, preTrades, pTop, BK };
+  return { L, first, preCount, cols, field, q, R, g, rowOf, path, preTrades, pTop, BK };
 }
 
 function heroState(t: number) {
@@ -290,22 +264,6 @@ function heroState(t: number) {
   let s = 0;
   while (s < 14 && t >= BAR_T[s + 1]!) s++;
   return { s, p: clamp((t - BAR_T[s]!) / (BAR_T[s + 1]! - BAR_T[s]!), 0, 1) };
-}
-function candle(ctx: Ctx, x: number, bw: number, a: Bar4, y: (p: number) => number, alpha: number) {
-  const [o, hi, lo, c] = a;
-  const col = c >= o ? COL.up : COL.down;
-  ctx.fillStyle = rgba(col, alpha);
-  const yh = y(hi),
-    yl = y(lo);
-  ctx.fillRect(Math.round(x) - 0.5, yh, 1, yl - yh);
-  const yo = y(o),
-    yc = y(c);
-  ctx.fillRect(
-    Math.round(x - bw / 2),
-    Math.min(yo, yc),
-    Math.round(bw),
-    Math.max(1.2, Math.abs(yc - yo)),
-  );
 }
 const IDLE_TICK = 0.85;
 const IDLE_OFF = [
@@ -317,9 +275,7 @@ function idlePrice(t: number) {
   if (it <= 0) return STORY[14]![3];
   return STORY[14]![3]! + IDLE_OFF[Math.floor(it / IDLE_TICK) % IDLE_OFF.length]!;
 }
-// the terminal's bubble rule: radius = clamp(sqrt(notional / 20000), 3, 21); a little smaller on a phone
-const heroR = (L: HeroLayout, btc: number, p: number) =>
-  Math.max(L.phone ? 2.2 : 3, Math.min(21, Math.sqrt((btc * p) / 20000)) * (L.phone ? 0.72 : 1));
+const heroR = (L: HeroLayout, btc: number) => sphereRadius(btc, FULL_BTC, L.phone ? 13 : 20);
 
 function drawHero(ctx: Ctx, w: number, h: number, t: number, M: HeroModel, dpr?: number) {
   dpr = dpr || 1;
@@ -332,9 +288,6 @@ function drawHero(ctx: Ctx, w: number, h: number, t: number, M: HeroModel, dpr?:
 
   ctx.fillStyle = COL.bg;
   ctx.fillRect(0, 0, w, h);
-  // the book's ground: the terminal's heat background across the plot
-  ctx.fillStyle = "rgb(5,11,24)";
-  ctx.fillRect(0, 0, L.plotR, h);
   // book history up to now, crisp
   ctx.save();
   ctx.beginPath();
@@ -343,30 +296,36 @@ function drawHero(ctx: Ctx, w: number, h: number, t: number, M: HeroModel, dpr?:
   ctx.imageSmoothingEnabled = false;
   const fx = snap(barLeft(M.first));
   const colW = step / L.cpb;
-  ctx.drawImage(M.field, 0, 0, M.cols, Math.ceil(h), fx, 0, M.cols * colW, Math.ceil(h));
+  const rowPx = L.k * M.BK * M.g,
+    y0 = L.y(M.pTop);
+  ctx.drawImage(M.field.cv, fx, y0, M.cols * colW, M.field.rows * rowPx);
   ctx.restore();
 
-  // current book at the right of now: one bar per $1 level, asks red above price, bids green below
+  // current book at the right of now: one solid bar per row, asks red above price, bids green below
   const bi = idle > 0 ? 15 : st.s + st.p;
   const curP = idle > 0 ? idlePrice(t) : pathIn(STORY[st.s]!, st.p, st.s * 3);
   const cNow = clamp(Math.floor((bi - M.first) * L.cpb) - 1, 0, M.cols - 1);
-  const bx0 = L.nowX + (L.phone ? 5 : 10);
+  const bx0 = L.nowX + (L.phone ? 3 : 5);
   const bmax = L.plotR - bx0 - (L.phone ? 4 : 10);
-  ctx.fillStyle = "rgba(255,255,255,0.07)";
-  ctx.fillRect(Math.round(L.nowX) + 0.5, 0, 1, h);
-  const rowPx = L.k * M.BK;
-  const hi = 72;
-  for (let r = 0; r < M.R; r++) {
-    let v = M.q[cNow * M.R + r]!;
-    if (idle > 0) v *= 0.85 + 0.3 * hash(r * 7 + Math.floor(idle / 0.4) * 131); // the book keeps changing
-    const p = M.pTop - (r + 0.5) * M.BK;
-    if (v < 0.35) continue;
-    const yy = L.y(M.pTop - r * M.BK);
+  ctx.fillStyle = "rgba(255,255,255,0.85)";
+  ctx.fillRect(Math.round(L.nowX), 0, 1, h);
+  const sizes: number[] = [];
+  for (let r = 0; r < M.field.rows; r++) {
+    let v = sizeAt(M.q, M.R, M.g, cNow, r) * WALL;
+    if (idle > 0) v *= 0.9 + 0.2 * hash(r * 7 + Math.floor(idle / 0.4) * 131); // the book keeps changing
+    sizes.push(v);
+  }
+  const most = Math.max(M.field.hi, ...sizes);
+  for (let r = 0; r < sizes.length; r++) {
+    const yy = y0 + r * rowPx;
     if (yy < 64 || yy > h - 8) continue;
-    const len = clamp(Math.log1p(v) / Math.log1p(hi), 0, 1) * bmax;
-    const big = H.scalePos(v) > 0.7;
-    ctx.fillStyle = rgba(p > curP! ? COL.down : COL.up, big ? 0.95 : 0.5);
-    ctx.fillRect(bx0, yy, len, Math.max(1, rowPx - 0.25));
+    ctx.fillStyle = M.pTop - (r + 0.5) * M.BK * M.g > curP! ? HEAT_LOOK.down : HEAT_LOOK.up;
+    ctx.fillRect(
+      bx0,
+      yy,
+      Math.max(1, Math.pow(sizes[r]! / most, 0.6) * bmax),
+      Math.max(1, rowPx - 0.5),
+    );
   }
 
   // axis
@@ -384,8 +343,34 @@ function drawHero(ctx: Ctx, w: number, h: number, t: number, M: HeroModel, dpr?:
     DL.numText(ctx, fmt(p), axR, yy, "right");
   }
 
-  // candles
-  const bw = Math.max(3, step * 0.56);
+  // trade spheres, then the candles on top of them, as in the terminal; older ones fade towards the headline
+  const old = (x: number) =>
+    0.35 + 0.65 * sstep(w * (L.phone ? 0.0 : 0.18), w * (L.phone ? 0.5 : 0.62), x);
+  const sphere = (x: number, y: number, r: number, buy: number, alpha: number) => {
+    if (r <= 0 || alpha <= 0) return;
+    ctx.globalAlpha = alpha;
+    drawSphere(ctx, x, y, r, buy >= 0.5);
+    ctx.globalAlpha = 1;
+  };
+  for (const tr of M.preTrades) {
+    const x = barLeft(tr.i) + tr.u * step;
+    if (x >= -20) sphere(x, L.y(tr.p), heroR(L, tr.size), tr.buy, old(x));
+  }
+  let touch: Touch | null = null;
+  for (let s = 0; s <= st.s; s++) {
+    const list = STORY_TRADES[s];
+    for (let j = 0; j < list!.length; j++) {
+      const [u, size, buy, deskOnly] = list![j]!;
+      const tt = BAR_T[s]! + u * (BAR_T[s + 1]! - BAR_T[s]!);
+      if (t < tt || (deskOnly && L.phone)) continue;
+      const age = t - tt;
+      const x = barLeft(s) + u * step;
+      const y = L.y(pathIn(STORY[s]!, u, s * 3));
+      const r = heroR(L, size);
+      sphere(x, y, r * (0.6 + 0.4 * easeOut(age / 0.3)), buy, easeOut(age / 0.22));
+      if (s === TOUCH.s && j === TOUCH.j) touch = { x, y, r };
+    }
+  }
   for (let i = M.first; i <= st.s; i++) {
     const x0 = barLeft(i);
     if (x0 + step < 0) continue;
@@ -403,49 +388,16 @@ function drawHero(ctx: Ctx, w: number, h: number, t: number, M: HeroModel, dpr?:
     } else if (i === 14 && idle > 0)
       a = [a![0]!, Math.max(a![1]!, curP!), Math.min(a![2]!, curP!), curP];
     const cx = snap(x0 + step / 2);
-    const fade =
-      i < 0 ? 0.35 + 0.65 * sstep(w * (L.phone ? 0.0 : 0.18), w * (L.phone ? 0.5 : 0.62), cx) : 1;
-    // dark edge under each candle body so it reads on bright cells
-    ctx.fillStyle = "rgba(3,6,12,0.55)";
-    const top = L.y(Math.max(a![0]!, a![3]!)),
-      bot = L.y(Math.min(a![0]!, a![3]!));
-    ctx.fillRect(
-      Math.round(cx - bw / 2) - 1,
-      top - 1,
-      Math.round(bw) + 2,
-      Math.max(1.2, bot - top) + 2,
-    );
-    candle(ctx, cx, bw, a!, L.y, 0.95 * fade);
-  }
-
-  // trade bubbles: buys on top in green, sells below in red; size from the trade's notional
-  for (const tr of M.preTrades) {
-    const x = barLeft(tr.i) + tr.u * step;
-    if (x < -20) continue;
-    const fade = 0.35 + 0.65 * sstep(w * (L.phone ? 0.0 : 0.18), w * (L.phone ? 0.5 : 0.62), x);
-    H.bubble(ctx, x, L.y(tr.p), heroR(L, tr.size, tr.p), tr.buy, 0.95 * fade);
-  }
-  let touch: Touch | null = null;
-  for (let s = 0; s <= st.s; s++) {
-    const list = STORY_TRADES[s];
-    for (let j = 0; j < list!.length; j++) {
-      const [u, size, buy, deskOnly] = list![j]!;
-      const tt = BAR_T[s]! + u * (BAR_T[s + 1]! - BAR_T[s]!);
-      if (t < tt || (deskOnly && L.phone)) continue;
-      const age = t - tt;
-      const x = barLeft(s) + u * step;
-      const p = pathIn(STORY[s]!, u, s * 3);
-      const r = heroR(L, size, p);
-      H.bubble(ctx, x, L.y(p), r * (0.6 + 0.4 * easeOut(age / 0.3)), buy, easeOut(age / 0.22));
-      if (s === TOUCH.s && j === TOUCH.j) touch = { x, y: L.y(p), r };
-    }
+    ctx.globalAlpha = i < 0 ? old(cx) : 1;
+    drawCandle(ctx, cx, step, L.y(a![0]!), L.y(a![1]!), L.y(a![2]!), L.y(a![3]!));
+    ctx.globalAlpha = 1;
   }
 
   // live price line + tag
   const cp = curP;
-  const pc = cp! >= STORY[st.s]![0]! ? COL.up : COL.down;
+  const pc = cp! >= STORY[st.s]![0]! ? HEAT_LOOK.up : HEAT_LOOK.down;
   const yy = Math.round(L.y(cp)) + 0.5;
-  ctx.fillStyle = rgba(pc, 0.6);
+  ctx.fillStyle = pc;
   for (let x = L.nowX; x < L.plotR; x += 6) ctx.fillRect(x, yy, 3, 1);
   const tagH = L.phone ? 18 : 22;
   const tagR = w - (L.phone ? 10 : 14);
@@ -454,7 +406,7 @@ function drawHero(ctx: Ctx, w: number, h: number, t: number, M: HeroModel, dpr?:
   const tw = DL.measureNum(ctx, label);
   const tagL = Math.min(L.plotR + 4, axR - tw - (L.phone ? 5 : 8));
   DL.rrect(ctx, tagL, yy - tagH / 2, tagR - tagL, tagH, 4);
-  ctx.fillStyle = rgba(pc, 1);
+  ctx.fillStyle = pc;
   ctx.fill();
   ctx.fillStyle = "#0b0d11";
   ctx.textBaseline = "middle";
