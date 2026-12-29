@@ -123,9 +123,23 @@ export function steadyPriceView(current: PriceView, wanted: PriceView, extent: {
   return inside && ratio > .72 && ratio < 1.3 ? current : wanted;
 }
 
-/** What a wheel turn over the heatmap does. A plain wheel over the plot does nothing: the time window changes only in Edit. */
-export const wheelAct = (sx: number, sy: number, shift: boolean, ctrl: boolean, overPlot: boolean): 'time' | 'price' | 'none' =>
-  shift || Math.abs(sx) > Math.abs(sy) ? 'time' : ctrl || !overPlot ? 'price' : 'none';
+/** What a wheel turn over the heatmap does: over the plot it zooms time, on the price axis (or with a pinch) price. */
+export const wheelAct = (sx: number, sy: number, shift: boolean, ctrl: boolean, overPlot: boolean): 'move' | 'price' | 'zoom' =>
+  shift || Math.abs(sx) > Math.abs(sy) ? 'move' : ctrl || !overPlot ? 'price' : 'zoom';
+
+export const ZOOM_MIN = 2, ZOOM_MAX = 60, ZOOM_MAX_RECORDED = 240; // minutes on screen: the closest look, the live hour, and with recorded history
+/** Minutes on screen after a wheel turn: about a tenth per notch as on the candle chart, less for the small steps of a touchpad. */
+export function wheelZoom(windowMin: number, dy: number, max: number): number {
+  return Math.max(ZOOM_MIN, Math.min(max, windowMin * Math.exp(Math.max(-1, Math.min(1, dy / 100)) * .1)));
+}
+/** Where a paused picture ends after a zoom, so the moment under the pointer (0 left, 1 right) stays under it. */
+export const zoomedEnd = (end: number, fromMs: number, toMs: number, at: number): number => end + (1 - Math.max(0, Math.min(1, at))) * (toMs - fromMs);
+/** History is loaded for a few fixed spans, so zooming does not ask for it again at every step. */
+export const loadSpan = (windowMin: number): number => [5, 15, 30, 60].find(m => m >= windowMin) ?? ZOOM_MAX_RECORDED;
+export function windowLabel(windowMin: number): string {
+  const m = Math.round(windowMin), h = Math.floor(m / 60);
+  return m <= 60 ? `${m}m` : m % 60 ? `${h}h ${m % 60}m` : `${h}h`;
+}
 /** Dragging the price axis from `from` to `to` (px from the top): how much the price range grows, by the candle chart's own rule. */
 export function axisDragScale(from: number, to: number, height: number): number {
   const pad = Math.max(1, height - 1) * .2, up = (y: number) => Math.max(0, height - y) + pad;

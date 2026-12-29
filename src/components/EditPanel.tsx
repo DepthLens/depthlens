@@ -9,6 +9,7 @@ import { heatmapUi } from '@/lib/heatmap-ui';
 import { DomSettingsFields, DOM_ROW_EVENT, DOM_SYNC_EVENT, domRow } from '@/components/DomLadder';
 import { FlowRadarSettingsForm, RADAR_SYNC_EVENT, loadRadarState, readRadarState, saveRadarState, type RadarState } from '@/components/FlowRadarSettings';
 import { DOM_DEFAULT, DOM_KEY, restoreDomSettings, type DomSettings } from '@/lib/dom-ladder';
+import { windowLabel } from '@/lib/heatmap-grid';
 import { resetToDefault } from '@/lib/edit-panel';
 import { heatColor } from '@/lib/heatmap-data';
 import { BUBBLE_SCALE } from '@/lib/heatmap-pro';
@@ -48,7 +49,6 @@ export function HeatmapEditSection({ mobile }: { mobile: boolean }) {
   const row = `flex items-center justify-between gap-3 text-t-muted ${mobile ? 'min-h-10' : 'min-h-8'}`;
   const input = `${mobile ? 'h-10 w-28 text-sm' : 'h-7 w-24 text-xs'} rounded border border-t-border bg-t-bg px-1.5 text-t-text`;
   const pick = <T,>(label: string, values: readonly T[], value: T, set: (v: T) => void, text: (v: T) => string) => <GlideRow value={String(value)} role="group" aria-label={label} className="flex flex-wrap gap-1">{values.map(v => <Button key={String(v)} data-glide={String(v)} type="button" variant="ghost" aria-pressed={value === v} onClick={() => set(v)} className={`${btn} ${value === v ? on : off}`}>{text(v)}</Button>)}</GlideRow>;
-  const winLabel = (w: number) => w >= 120 ? `${w / 60}h` : `${w}m`;
   return <div className={`space-y-1 px-3 ${mobile ? 'text-sm' : 'text-xs'}`} data-testid="heatmap-edit">
     <p data-testid="history-kept" className="text-t-muted">{h.retentionText}{h.recordedNote && ' · Live history only'}</p>
     {h.historyText && <p className="text-t-muted tabular-nums">{h.historyText}</p>}
@@ -66,7 +66,7 @@ export function HeatmapEditSection({ mobile }: { mobile: boolean }) {
     <div className={head}>Candles</div>
     <label className={row}>Candles on the heatmap<Switch aria-label="Toggle candles on the heatmap" checked={h.pro.candles} onCheckedChange={v => h.updatePro({ candles: v })} className={sw} /></label>
     {h.pro.candles && <div className={row}>Candle time{pick<number>('Candle time', HEAT_CANDLE_SECS, h.pro.candleSec, v => h.updatePro({ candleSec: v }), candleLabel)}</div>}
-    <div className={head}>Time window</div>{pick<number>('Time window', h.windows, h.windowMin, h.setWindowMin, winLabel)}
+    <div className={head}>Time window{!h.windows.includes(h.windowMin) && <span className="normal-case tracking-normal tabular-nums text-t-text"> {windowLabel(h.windowMin)}</span>}</div>{pick<number>('Time window', h.windows, h.windowMin, h.setWindowMin, windowLabel)}
     <div className={head}>Grouping</div>{pick<number>('Grouping', h.groupings, h.grouping, h.setGrouping, g => `x${g}`)}
     <div className={head}>Trade bubbles</div>
     <label className={row}>Trade bubbles<Switch aria-label="Toggle trade bubbles" checked={h.bubblesOn} onCheckedChange={h.setBubblesOn} className={sw} /></label>

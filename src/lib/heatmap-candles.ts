@@ -30,6 +30,12 @@ export function heatCandleSeconds(picked: number, colW: number, stepMs: number, 
   return STEPS.find(s => s >= Math.max(picked, least) && s * pxPerSec >= room) ?? STEPS[STEPS.length - 1]!;
 }
 
+/** While the wheel zooms, a candle keeps its time and only gets wider or narrower, until it is too thin to read or finer ones fit well. */
+export function heldCandleSeconds(held: number, wanted: number, colW: number, stepMs: number, history: boolean): number {
+  const wide = held * colW / (stepMs / 1000), least = Math.max(stepMs / 1000 * MIN_COLS, history ? 60 : 0);
+  return held >= Math.max(1, least) && wide >= 5 && wide <= 40 ? held : wanted;
+}
+
 /** OHLC from the per-second prices and the executed trade prices. Gaps and empty slots never invent a price. */
 export function heatCandles(cols: readonly Column[], from: number, seconds: number): HeatCandle[] {
   const span = seconds * 1000, out: HeatCandle[] = [];

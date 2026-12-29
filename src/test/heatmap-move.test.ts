@@ -1,6 +1,7 @@
 // Moving the heatmap by hand: dragging the price axis, going back in time, and marking time nothing was recorded for.
 import { describe, expect, it } from 'vitest';
-import { axisDragScale, earliestEnd, followPriceView, holdsPrice, joinColumns, showsMarket, wheelAct } from '@/lib/heatmap-grid';
+import { axisDragScale, earliestEnd, followPriceView, holdsPrice, joinColumns, loadSpan, showsMarket, wheelAct, wheelZoom, windowLabel, zoomedEnd, ZOOM_MAX, ZOOM_MAX_RECORDED, ZOOM_MIN } from '@/lib/heatmap-grid';
+import { heldCandleSeconds } from '@/lib/heatmap-candles';
 import { bookGaps } from '@/lib/heatmap-view';
 import { buildNavColumns } from '@/lib/heatmap-recorded';
 import { restoreProSettings } from '@/lib/heatmap-pro';
@@ -28,12 +29,33 @@ describe('dragging the price axis', () => {
 });
 
 describe('the mouse wheel', () => {
-  it('does nothing over the plot, so the time window stays as chosen in Edit', () => {
-    expect(wheelAct(0, 100, false, false, true)).toBe('none'); expect(wheelAct(0, -100, false, false, true)).toBe('none');
+  it('zooms time over the plot, a little per notch, and a notch back undoes it', () => {
+    expect(wheelAct(0, 100, false, false, true)).toBe('zoom');
+    const out = wheelZoom(30, 100, ZOOM_MAX); expect(out).toBeGreaterThan(32); expect(out).toBeLessThan(34); expect(wheelZoom(out, -100, ZOOM_MAX)).toBeCloseTo(30);
+  });
+  it('follows small touchpad steps, and one wild turn is no more than a notch', () => {
+    let w = 30; for (let i = 0; i < 25; i++) w = wheelZoom(w, 4, ZOOM_MAX);
+    expect(w).toBeCloseTo(wheelZoom(30, 100, ZOOM_MAX)); expect(wheelZoom(30, 5000, ZOOM_MAX)).toBe(wheelZoom(30, 100, ZOOM_MAX));
+  });
+  it('stops at the closest look and at what there is to show', () => {
+    let near = 60, far = 5; for (let i = 0; i < 80; i++) { near = wheelZoom(near, -100, ZOOM_MAX); far = wheelZoom(far, 100, ZOOM_MAX_RECORDED); }
+    expect(near).toBe(ZOOM_MIN); expect(far).toBe(240); expect(wheelZoom(60, 100, ZOOM_MAX)).toBe(60);
+  });
+  it('back in time keeps the moment under the pointer', () => {
+    const end = 10_000_000, from = 1_800_000, to = 3_600_000, at = .25, moment = end - (1 - at) * from, next = zoomedEnd(end, from, to, at);
+    expect(next - (1 - at) * to).toBeCloseTo(moment); expect(zoomedEnd(end, from, to, 1)).toBe(end);
+  });
+  it('asks for history in a few fixed spans and names any length', () => {
+    expect([2, 5, 5.1, 29, 60, 60.5, 240].map(loadSpan)).toEqual([5, 5, 15, 30, 60, 240, 240]);
+    expect([5, 23.4, 60, 90.2, 119.8, 240].map(windowLabel)).toEqual(['5m', '23m', '60m', '1h 30m', '2h', '4h']);
+  });
+  it('keeps the candle time while zooming, until candles are too thin or finer ones fit', () => {
+    expect(heldCandleSeconds(60, 30, 1, 5000, false)).toBe(60); expect(heldCandleSeconds(60, 120, .3, 5000, false)).toBe(120); expect(heldCandleSeconds(60, 5, 1, 1000, false)).toBe(5);
+    expect(heldCandleSeconds(5, 60, 5, 1000, true)).toBe(60); expect(heldCandleSeconds(0, 15, 1, 1000, false)).toBe(15);
   });
   it('still zooms price on the price axis and with a pinch, and moves time with Shift or sideways', () => {
     expect(wheelAct(0, 100, false, false, false)).toBe('price'); expect(wheelAct(0, 5, false, true, true)).toBe('price');
-    expect(wheelAct(0, 100, true, false, true)).toBe('time'); expect(wheelAct(40, 5, false, false, true)).toBe('time');
+    expect(wheelAct(0, 100, true, false, true)).toBe('move'); expect(wheelAct(40, 5, false, false, true)).toBe('move');
   });
 });
 
