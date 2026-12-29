@@ -556,7 +556,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         if (sk !== sphereKey || !(sphereRef > 0) || ref > sphereRef * 1.15 || ref < sphereRef * .8) { sphereRef = ref; sphereKey = sk; }
         for (const b of gatherSpheres(joined, sphereRef, colW, H / band, maxR)) {
           if (b.notional < c.minBubble) continue;
-          const radius = sphereRadius(b.notional, sphereRef, maxR); if (!radius) continue;
+          const radius = sphereRadius(b.notional, sphereRef, maxR) * c.pro.bubbleScale; if (!radius) continue; // the trader's size changes the drawing only: same spheres, same volumes
           const x = x0 + (b.slot - slot0 + .5) * colW, y = priceToY(b.price, top, band, H);
           if (x < -radius || y < -radius || y > H + radius) continue;
           bubbleHits.push({ x, y, radius, price: b.price, time: b.slot * stepMs, trade: b.trade });

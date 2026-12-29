@@ -11,6 +11,7 @@ import { FlowRadarSettingsForm, RADAR_SYNC_EVENT, loadRadarState, readRadarState
 import { DOM_DEFAULT, DOM_KEY, restoreDomSettings, type DomSettings } from '@/lib/dom-ladder';
 import { resetToDefault } from '@/lib/edit-panel';
 import { heatColor } from '@/lib/heatmap-data';
+import { BUBBLE_SCALE } from '@/lib/heatmap-pro';
 import { REST_TIMES } from '@/lib/heatmap-rest';
 import { HEAT_CANDLE_SECS, candleLabel } from '@/lib/heatmap-candles';
 import { WALL_FADES, WALL_INFO, WALL_MIN_TIMES, WALL_PERCENTILES, wallAge } from '@/lib/heatmap-walls';
@@ -69,6 +70,7 @@ export function HeatmapEditSection({ mobile }: { mobile: boolean }) {
     <div className={head}>Grouping</div>{pick<number>('Grouping', h.groupings, h.grouping, h.setGrouping, g => `x${g}`)}
     <div className={head}>Trade bubbles</div>
     <label className={row}>Trade bubbles<Switch aria-label="Toggle trade bubbles" checked={h.bubblesOn} onCheckedChange={h.setBubblesOn} className={sw} /></label>
+    {h.bubblesOn && <label className={row}><span>Bubble size <span className="tabular-nums text-t-text">{Math.round(h.pro.bubbleScale * 100)}%</span></span><input type="range" min={BUBBLE_SCALE.min} max={BUBBLE_SCALE.max} step={BUBBLE_SCALE.step} value={h.pro.bubbleScale} onChange={e => h.updatePro({ bubbleScale: Number(e.target.value) })} aria-label="Bubble size" className="w-36 accent-current" /></label>}
     <label className={row}>Min bubble size (USDT)<input type="number" min={0} step={1000} value={h.minBubble} onChange={e => h.setMinBubble(Math.max(0, Number(e.target.value) || 0))} aria-label="Minimum bubble size" className={input} /></label>
     <div className={row}>Bubble volume unit{pick<'USDT' | 'BTC'>('Bubble volume unit', ['USDT', 'BTC'], h.unit, h.selectUnit, u => u === 'USDT' ? u : h.coinLabel)}</div>
     <div className={head}>Wall lines</div>

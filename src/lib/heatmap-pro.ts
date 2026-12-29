@@ -9,7 +9,7 @@ export type ProSettings = {
   lowCut: number; highCut: number; minRow: number; restSec: number; autoFit: boolean;
   ladder: boolean; svp: boolean; tape: boolean; tapeMin: number; tapeBig: number;
   volume: boolean; cvd: boolean; imbalance: boolean; panelH: number; cvdSession: boolean; imbPct: number;
-  pulled: boolean; iceberg: boolean; absorption: boolean; bubbleText: number;
+  pulled: boolean; iceberg: boolean; absorption: boolean; bubbleText: number; bubbleScale: number;
 };
 /** Raised when the heatmap's standard look changes, so a browser that saved the older look gets the new one once. */
 export const HEATMAP_LOOK = 2;
@@ -18,8 +18,10 @@ export const DEFAULT_PRO: ProSettings = {
   lowCut: 5, highCut: 99.5, minRow: 0, restSec: 0, autoFit: true,
   ladder: true, svp: true, tape: false, tapeMin: 0, tapeBig: 100000,
   volume: true, cvd: false, imbalance: false, panelH: 150, cvdSession: true, imbPct: 0.1,
-  pulled: false, iceberg: false, absorption: false, bubbleText: 250000,
+  pulled: false, iceberg: false, absorption: false, bubbleText: 250000, bubbleScale: 1,
 };
+/** How far the trader can shrink or grow the trade bubbles; 1 is the standard size. */
+export const BUBBLE_SCALE = { min: .5, max: 2, step: .1 } as const;
 const LOOK_KEYS = ['contrast', 'soft', 'candles', 'candleSec', 'lowCut', 'highCut', 'autoFit', 'ladder', 'svp', 'volume', 'cvd', 'imbalance', 'pulled', 'iceberg', 'absorption'] as const;
 export const HEATMAP_PRO_KEY = 'depthlens.heatmap.pro';
 export const IMB_PCTS = [0.05, 0.1, 0.25, 0.5] as const;
@@ -39,7 +41,7 @@ export function restoreProSettings(raw: string | null): ProSettings {
     if (!(HEAT_CANDLE_SECS as readonly number[]).includes(out.candleSec)) out.candleSec = DEFAULT_PRO.candleSec;
     if (!(REST_TIMES as readonly number[]).includes(out.restSec)) out.restSec = DEFAULT_PRO.restSec;
     out.minRow = Math.max(0, out.minRow);
-    out.contrast = clamp(out.contrast, 0.2, 3);
+    out.contrast = clamp(out.contrast, 0.2, 3); out.bubbleScale = clamp(out.bubbleScale, BUBBLE_SCALE.min, BUBBLE_SCALE.max);
     out.lowCut = clamp(out.lowCut, 0, 50); out.highCut = clamp(out.highCut, 80, 99.9);
     out.panelH = clamp(out.panelH, 60, 400); out.imbPct = clamp(out.imbPct, 0.05, 0.5);
     return out;
