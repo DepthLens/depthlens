@@ -3,7 +3,7 @@ export type TradeSide = 'Buy' | 'Sell';
 export type HeatTrade = { buy: number; sell: number; count?: number; price?: number; buyCoin?: number; sellCoin?: number };
 /** One finished exchange candle (1 minute). Seconds before the page opened share it, so their candles have the real open, high, low and close. */
 export type HistoryBar = { start: number; open: number; high: number; low: number; close: number; volume: number; buy: number | null };
-export type Column = { time: number; origin: number; data: Float32Array; trades: Map<number, HeatTrade>; price: number; gap: boolean; priceOnly?: boolean; empty?: boolean; pricePath?: number[]; recorded?: boolean; bar?: HistoryBar };
+export type Column = { time: number; origin: number; data: Float32Array; trades: Map<number, HeatTrade>; price: number; gap: boolean; priceOnly?: boolean; empty?: boolean; pricePath?: number[]; recorded?: boolean; bar?: HistoryBar; /** Trades of two exchanges: only `price` and `pricePath` say where the price was. */ mixed?: boolean };
 export const COLUMN_MS = 1000;
 export const MAX_COLUMNS = 3600; // 60 minutes of one-second columns
 export const ROWS = 1024; // buckets per column, centered on the price at sample time
@@ -74,6 +74,9 @@ export class HeatmapBuffer {
   private cols: Column[] = [];
   private pending = new Map<number, HeatTrade>();
   private pendingPrice = NaN;
+  private pendingPath: [number, number, number] | null = null; // first, lowest, highest price of the running second (mixed only)
+  /** Set while the columns hold two exchanges: trades of the second one never move the price. */
+  mixed = false;
   constructor(price: number, bucket = autoBucketSize(price)) {
     this.bucket = bucket;
   }
@@ -97,10 +100,10 @@ export class HeatmapBuffer {
     this.bucket = bucket;
   }
   // Drop every column (used only when a broken saved row size is recalibrated).
-  clear() { this.cols = []; this.pending = new Map(); this.pendingPrice = NaN; }
+  clear() { this.cols = []; this.pending = new Map(); this.pendingPrice = NaN; this.pendingPath = null; }
   /** The nudge keeps round prices in their own row: 3612.15 / .05 comes out a hair under 72243. */
   index(price: number) { return Math.floor(price / this.bucket + 1e-6); }
-  trade(price: number, size: number, side: TradeSide | undefined, count = 1) {
+  trade(price: number, size: number, side: TradeSide | undefined, count = 1, priced = true) {
     if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(size) || size <= 0) return;
     const i = this.index(price);
     const t = this.pending.get(i) ?? { buy: 0, sell: 0 };
@@ -111,19 +114,21 @@ export class HeatmapBuffer {
     if (side === 'Sell') { t.sell += notional; t.sellCoin = (t.sellCoin ?? 0) + size; }
     else { t.buy += notional; t.buyCoin = (t.buyCoin ?? 0) + size; }
     this.pending.set(i, t);
+    if (!priced) return;
     this.pendingPrice = price;
+    if (this.mixed) { const p = this.pendingPath; this.pendingPath = p ? [p[0], Math.min(p[1], price), Math.max(p[2], price)] : [price, price, price]; }
   }
   // Snapshot the book into one column. Sizes are stored as USDT notional (price × size).
-  sample(time: number, bids: Map<number, number>, asks: Map<number, number>, price: number, gap = false) {
+  sample(time: number, bids: Map<number, number>, asks: Map<number, number>, price: number, gap = false, second?: { bids: Map<number, number>; asks: Map<number, number> }) {
     const origin = this.index(price) - ROWS / 2;
     const data = new Float32Array(ROWS);
     if (!gap) {
-      for (const [p, q] of bids) { const i = this.index(p) - origin; if (i >= 0 && i < ROWS) data[i]! += p * q; }
-      for (const [p, q] of asks) { const i = this.index(p) - origin; if (i >= 0 && i < ROWS) data[i]! += p * q; }
+      for (const side of second ? [bids, asks, second.bids, second.asks] : [bids, asks]) for (const [p, q] of side) { const i = this.index(p) - origin; if (i >= 0 && i < ROWS) data[i]! += p * q; }
     }
-    this.cols.push({ time, origin, data, trades: this.pending, price: Number.isFinite(this.pendingPrice) ? this.pendingPrice : price, gap });
+    const last = Number.isFinite(this.pendingPrice) ? this.pendingPrice : price;
+    this.cols.push({ time, origin, data, trades: this.pending, price: last, gap, ...(this.mixed ? { mixed: true, pricePath: this.pendingPath ? [...this.pendingPath, last] : [last] } : {}) });
     this.pending = new Map();
-    this.pendingPrice = NaN;
+    this.pendingPrice = NaN; this.pendingPath = null;
     if (this.cols.length > MAX_COLUMNS) this.cols.splice(0, this.cols.length - MAX_COLUMNS);
   }
   markGap(time: number, price: number) { this.sample(time, new Map(), new Map(), price, true); }

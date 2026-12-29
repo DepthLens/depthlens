@@ -154,3 +154,13 @@ describe('fillGaps', () => {
     expect(cols.map(c => c.time)).toEqual([0, 2000]);
   });
 });
+
+describe('history of another exchange', () => {
+  const at = Date.UTC(2026, 11, 29, 9), row = (source: string) => ({ ts: new Date(at).toISOString(), source, mid: 3600, step: .5, base: 3600, bids: [1], asks: [0] });
+  beforeEach(() => { vi.clearAllMocks(); mocks.session.mockResolvedValue({ data: { session: { user: { id: 'other' } } }, error: null }); });
+  it('asks by name, never mixes with the Binance cache, and refuses rows of the wrong exchange', async () => {
+    mocks.page.mockResolvedValueOnce({ data: [row('binance')], error: null }); expect((await loadRecorded(15, at + 1000, 'XAUUSDT'))[0]!.source).toBe('binance'); expect(mocks.rpc.mock.calls[0]![1]).not.toHaveProperty('exchange');
+    mocks.page.mockResolvedValueOnce({ data: [row('binance')], error: null }); await expect(loadRecorded(15, at + 1000, 'XAUUSDT', 'bybit')).rejects.toThrow();
+    mocks.page.mockResolvedValueOnce({ data: [row('bybit')], error: null }); expect((await loadRecorded(15, at + 1000, 'XAUUSDT', 'bybit'))[0]!.source).toBe('bybit'); expect(mocks.rpc.mock.calls.at(-1)![1]).toMatchObject({ exchange: 'bybit' });
+  });
+});

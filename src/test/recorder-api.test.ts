@@ -52,6 +52,16 @@ describe('recorder transport and pair discovery', () => {
     for (let i = 0; i < 3; i++) await expect(api.recorderRead('heatmap', 'XAUUSDT')).rejects.toThrow('unavailable');
     expect(down).toHaveBeenCalledTimes(1); expect(api.isRecordedHeatmap('XAUUSDT')).toBe(false);
   });
+  it('Bybit history is offered only when the service names it, and its failure leaves Binance history on', async () => {
+    const api = await import('@/lib/recorder-api');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ pairs: [], heatmap: ['XAUUSDT', 'PAXGUSDT'], exchanges: { XAUUSDT: ['binance', 'bybit'] } })))); await api.ensureRecordedPairs();
+    expect(['XAUUSDT', 'PAXGUSDT', 'BTCUSDT'].map(api.recordedHeatmapExchanges)).toEqual(['binance,bybit', 'binance', '']);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline'))); await expect(api.recorderRead('heatmap', 'XAUUSDT', { exchange: 'bybit' })).rejects.toThrow('unavailable');
+    expect(api.recordedHeatmapExchanges('XAUUSDT')).toBe('binance');
+    const up = vi.fn().mockResolvedValue(new Response('[]')); vi.stubGlobal('fetch', up);
+    await expect(api.recorderRead('heatmap', 'XAUUSDT', { exchange: 'bybit' })).rejects.toThrow('unavailable'); expect(up).not.toHaveBeenCalled();
+    expect(await api.recorderRead('heatmap', 'XAUUSDT')).toEqual([]);
+  });
   it('signed-out visitors make no API requests', async () => {
     auth.getSession.mockResolvedValue({ data: { session: null }, error: null });
     const api = await import('@/lib/recorder-api');

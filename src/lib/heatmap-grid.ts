@@ -46,6 +46,7 @@ export function joinColumns(part: readonly Column[], time: number, bucket: numbe
   if (part.every(c => c.empty)) out.empty = true;
   if (part.some(c => c.recorded)) out.recorded = true;
   if (bar) out.bar = bar;
+  if (part.some(c => c.mixed)) out.mixed = true;
   return out;
 }
 

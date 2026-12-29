@@ -1,5 +1,5 @@
 // Browser-safe Time & Sales ring buffer fed by the existing LiveQuote trade bridge (no sockets).
-export type TapeTrade = { t: number; price: number; coin: number; notional: number; side: 'Buy' | 'Sell' };
+export type TapeTrade = { t: number; price: number; coin: number; notional: number; side: 'Buy' | 'Sell'; exchange?: string };
 export type TapeOrder = TapeTrade & { first: number; last: number; levels: number };
 export const TAPE_MAX = 20000;
 export class TapeRing {
@@ -24,7 +24,7 @@ export function joinOrders(items: readonly TapeTrade[], n: number, minNotional =
   let i = items.length - 1;
   while (i >= 0 && out.length < n) {
     const end = items[i]!; let coin = 0, notional = 0, levels = 0, prev = NaN, first = end.price;
-    for (; i >= 0; i--) { const x = items[i]!; if (x.t !== end.t || x.side !== end.side) break; coin += x.coin; notional += x.notional; if (x.price !== prev) levels++; prev = first = x.price; }
+    for (; i >= 0; i--) { const x = items[i]!; if (x.t !== end.t || x.side !== end.side || x.exchange !== end.exchange) break; coin += x.coin; notional += x.notional; if (x.price !== prev) levels++; prev = first = x.price; }
     if (notional >= minNotional) out.push({ t: end.t, side: end.side, price: coin > 0 ? notional / coin : end.price, coin, notional, first, last: end.price, levels });
   }
   return out;

@@ -181,4 +181,6 @@ export class OrderBookManager {
   }
 }
 export const orderBook = new OrderBookManager();
-if (import.meta.hot) import.meta.hot.dispose(() => orderBook.dispose());
+/** Bybit's book beside Binance's, only while the heatmap shows both (gold). Same engine, one more topic on Bybit's trade socket. */
+export const secondBook = new OrderBookManager();
+if (import.meta.hot) import.meta.hot.dispose(() => { orderBook.dispose(); secondBook.dispose(); });

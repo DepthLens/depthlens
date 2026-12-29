@@ -52,7 +52,7 @@ export function heatCandles(cols: readonly Column[], from: number, seconds: numb
     if (col.pricePath?.length) { for (const p of col.pricePath) if (Number.isFinite(p)) add(p); }
     add(col.price);
     // Trades in a column have no order, so they only stretch the wick; open and close come from the prices.
-    for (const t of col.trades.values()) if (t.price !== undefined && Number.isFinite(t.price)) { cur.high = Math.max(cur.high, t.price); cur.low = Math.min(cur.low, t.price); }
+    if (!col.mixed) for (const t of col.trades.values()) if (t.price !== undefined && Number.isFinite(t.price)) { cur.high = Math.max(cur.high, t.price); cur.low = Math.min(cur.low, t.price); }
   }
   return out;
 }

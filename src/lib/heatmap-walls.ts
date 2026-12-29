@@ -39,7 +39,7 @@ const cellOf = (c: Column, i: number) => { const k = i - c.origin; return k >= 0
 function extremes(c: Column): [number, number] {
   let lo = Infinity, hi = -Infinity;
   const take = (p: number | undefined) => { if (p !== undefined && Number.isFinite(p)) { lo = Math.min(lo, p); hi = Math.max(hi, p); } };
-  take(c.price); for (const p of c.pricePath ?? []) take(p); for (const t of c.trades.values()) if (t.buy + t.sell > 0) take(t.price);
+  take(c.price); for (const p of c.pricePath ?? []) take(p); if (!c.mixed) for (const t of c.trades.values()) if (t.buy + t.sell > 0) take(t.price);
   return [lo, hi];
 }
 

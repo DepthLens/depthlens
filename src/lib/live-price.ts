@@ -54,6 +54,19 @@ export function priceDiagnostics(source: TradeSource | 'poll') {
 }
 if (typeof window !== 'undefined') (window as any).depthLensStats = () => ({ binance: sourceStats('binance'), bybit: sourceStats('bybit'), offsets: { ...offsets } });
 
+// ---- Heatmap of a chosen exchange: its trades keep arriving whatever exchange Auto picked for the price.
+export type HeldTrade = { price: number; time: number; size?: number; side?: 'Buy' | 'Sell'; tradeCount: number };
+type Hold = { symbol: string; sources: readonly TradeSource[]; onTrade: (source: TradeSource, tick: HeldTrade) => void };
+let hold: Hold | null = null;
+const holdListeners = new Set<() => void>();
+const isHeld = (symbol: string, source: TradeSource) => hold?.symbol === symbol && hold.sources.includes(source);
+/** One holder at a time (the heatmap on screen). The live price, its source and its statistics are not affected. */
+export function holdTradeSources(symbol: string, sources: readonly TradeSource[], onTrade: Hold['onTrade']): () => void {
+  const mine: Hold = { symbol, sources, onTrade };
+  hold = mine; for (const fn of holdListeners) fn();
+  return () => { if (hold !== mine) return; hold = null; for (const fn of holdListeners) fn(); };
+}
+
 const BYBIT_INTERVAL: Record<string, string> = { '1m': '1', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '4h': '240', '1d': 'D' };
 export const COMPARE_MS = 5000, RECHECK_MS = 60000;
 
@@ -77,7 +90,8 @@ export function livePriceStream(symbol: string, onPrice: (tick: LivePrice) => vo
     const receivedAt = Date.now();
     const latency = Math.round(receivedAt + clockOffset(source) - eventTime);
     record(source, latency, receivedAt);
-    if (mode !== 'auto' && source === mode && current !== mode) { select(mode); close(mode === 'binance' ? 'bybit' : 'binance'); }
+    if (isHeld(symbol, source)) hold!.onTrade(source, { price, time, tradeCount, ...(size === undefined ? {} : { size }), ...(side === undefined ? {} : { side }) });
+    if (mode !== 'auto' && source === mode && current !== mode) { select(mode); release(mode === 'binance' ? 'bybit' : 'binance'); }
     if (current === null) select(source); // Auto: first source to trade drives the price while comparing.
     if (source !== current) return;
     if (time < lastTime[source]) return;
@@ -146,6 +160,16 @@ export function livePriceStream(symbol: string, onPrice: (tick: LivePrice) => vo
     }
   };
   const close = (source: TradeSource) => { stopFns[source]?.(); delete stopFns[source]; };
+  // The exchange the price does not need is closed, unless the heatmap still shows its trades.
+  const release = (source: TradeSource) => { if (!isHeld(symbol, source)) close(source); };
+  const applyHold = () => {
+    if (stopped) return;
+    for (const source of ['binance', 'bybit'] as const) {
+      if (isHeld(symbol, source)) open(source);
+      else if (!comparing && current !== null && source !== current && source !== mode) close(source);
+    }
+  };
+  holdListeners.add(applyHold);
 
   const compare = () => {
     if (stopped) return;
@@ -158,11 +182,11 @@ export function livePriceStream(symbol: string, onPrice: (tick: LivePrice) => vo
       if (b === null && y === null) { compareTimer = setTimeout(compare, COMPARE_MS); return; }
       const winner: TradeSource = b === null ? 'bybit' : y === null ? 'binance' : y < b ? 'bybit' : 'binance';
       console.info(`[DepthLens] Auto source: Binance ${b ?? '—'} ms vs Bybit ${y ?? '—'} ms → ${winner}`);
-      select(winner); close(winner === 'binance' ? 'bybit' : 'binance');
+      select(winner); release(winner === 'binance' ? 'bybit' : 'binance');
       recheckTimer = setTimeout(compare, RECHECK_MS);
     }, COMPARE_MS);
   };
 
-  if (mode === 'auto') compare(); else open(mode);
-  return () => { stopped = true; comparing = false; clearTimeout(compareTimer); clearTimeout(recheckTimer); stopPolling(); close('binance'); close('bybit'); };
+  if (mode === 'auto') compare(); else { open(mode); applyHold(); }
+  return () => { stopped = true; comparing = false; holdListeners.delete(applyHold); clearTimeout(compareTimer); clearTimeout(recheckTimer); stopPolling(); close('binance'); close('bybit'); };
 }

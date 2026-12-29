@@ -5,6 +5,16 @@ import { ROWS, type Column, type HeatTrade } from './heatmap-data';
 // Volumes are coin quantities; fifth entry is the exchange second offset within the 5s interval.
 export type RecordedSnapshot = { ts: string; source: string; mid: number; step: number; base: number; bids: number[]; asks: number[]; trade_levels?: [number, number, number, number, number][]; high?: number | null; low?: number | null; close?: number | null; price_points?: [number, number][] };
 import { recorderRead, recorderSession } from './recorder-api';
+import { joinRecorded } from './heatmap-exchange';
+import type { TradeSource } from './live-price';
+/** Binance keeps its old cache names and request; another exchange has its own. */
+const named = (symbol: string, exchange: TradeSource) => exchange === 'binance' ? symbol : `${symbol}~${exchange}`;
+async function readRows(symbol: string, exchange: TradeSource, params: Record<string, string | number>): Promise<RecordedSnapshot[]> {
+  const data = await recorderRead<RecordedSnapshot[]>('heatmap', symbol, exchange === 'binance' ? params : { ...params, exchange });
+  // A service that ignores the exchange answers with Binance rows; they are never shown as another exchange's.
+  if (!data || (exchange !== 'binance' && data.some(r => r.source !== exchange))) throw new Error('History returned no response');
+  return data;
+}
 export const LONG_WINDOWS = [240] as const; // 4h only; older days via scroll-back and Go to
 const MAX_COLS = 2880;
 
@@ -42,9 +52,12 @@ export function snapshotToColumn(s: RecordedSnapshot, bucket: number, second?: n
   }
   // Responses may split the same second: last arrival owns that second's closing price.
   const points = new Map(s.price_points ?? []);
-  const path = [...points].sort((a, b) => a[0] - b[0]).filter(([sec]) => second === undefined || sec <= second).map(([, price]) => price);
+  let path = [...points].sort((a, b) => a[0] - b[0]).filter(([sec]) => second === undefined || sec <= second).map(([, price]) => price);
   const price = path.at(-1) ?? (s.close === null || s.close === undefined ? s.mid : second === undefined ? s.close : NaN);
-  return { time: Date.parse(s.ts) + (second ?? 0) * 1000, origin, data, trades, price, gap: false, recorded: true, ...(n === 0 ? { priceOnly: true } : {}), ...(second === undefined && path.length ? { pricePath: path } : {}) };
+  // With two exchanges' trades in one column, the highest and lowest price come from the price's own exchange.
+  const mixed = s.source === 'both';
+  if (mixed && second === undefined && s.high && s.low && Number.isFinite(price)) path = [path[0] ?? price, s.low, s.high, price];
+  return { time: Date.parse(s.ts) + (second ?? 0) * 1000, origin, data, trades, price, gap: false, recorded: true, ...(mixed ? { mixed } : {}), ...(n === 0 ? { priceOnly: true } : {}), ...(second === undefined && path.length ? { pricePath: path } : {}) };
 }
 
 export function snapshotsToColumns(rows: readonly RecordedSnapshot[], bucket: number, every = 5, expandSeconds = true): Column[] {
@@ -74,20 +87,19 @@ const joinRows = (known: readonly RecordedSnapshot[], fresh: RecordedSnapshot[],
 const cache = new Map<string, { at: number; rows: RecordedSnapshot[] }>();
 const newest = new Map<string, { fullAt: number; before: number; rows: RecordedSnapshot[] }>();
 // Fetch recorded snapshots older than `before`, thinned on the server. Cached for 60 seconds.
-export async function loadRecorded(windowMin: number, before: number, symbol: string): Promise<RecordedSnapshot[]> {
+export async function loadRecorded(windowMin: number, before: number, symbol: string, exchange: TradeSource = 'binance'): Promise<RecordedSnapshot[]> {
   const every = recordedEvery(windowMin);
   const session = await recorderSession();
-  const k = `${session.user.id}:${symbol}:${windowMin}:${Math.floor(before / 60000)}`;
+  const k = `${session.user.id}:${named(symbol, exchange)}:${windowMin}:${Math.floor(before / 60000)}`;
   const hit = cache.get(k);
   if (hit && Date.now() - hit.at < 60000) return hit.rows;
-  const nk = `${session.user.id}:${symbol}:${windowMin}`, seen = newest.get(nk), known = seen && seen.before <= before ? seen : undefined;
+  const nk = `${session.user.id}:${named(symbol, exchange)}:${windowMin}`, seen = newest.get(nk), known = seen && seen.before <= before ? seen : undefined;
   const start = Date.now() - windowMin * 60000, since = refreshFrom(known, every, start);
   const from = new Date(since).toISOString(), to = new Date(before).toISOString();
   const fresh: RecordedSnapshot[] = [];
   for (let off = 0; off < MAX_COLS + 1000; off += 1000) {
-    const data = await recorderRead<RecordedSnapshot[]>('heatmap', symbol, { from, to, every, offset: off, limit: 1000 });
-    if (!data) throw new Error('History returned no response');
-    fresh.push(...(data as RecordedSnapshot[]));
+    const data = await readRows(symbol, exchange, { from, to, every, offset: off, limit: 1000 });
+    fresh.push(...data);
     if (data.length < 1000) break;
   }
   for (const [key, value] of cache) if (Date.now() - value.at >= 60000) cache.delete(key);
@@ -173,31 +185,42 @@ export const pageSpanMs = (every: number) => every * 1000 * RECORDED_PAGE_ROWS;
 const pages = new Map<string, { at: number; fullAt: number; closed: boolean; rows: RecordedSnapshot[] }>();
 const inflight = new Map<string, Promise<RecordedSnapshot[]>>();
 let pageUser: string | null = null;
-const pageKey = (every: number, page: number, symbol: string) => `${symbol}:${every}:${page}`;
-export function peekRecordedPage(every: number, page: number, now = Date.now(), symbol = ''): RecordedSnapshot[] | null {
-  const hit = pages.get(pageKey(every, page, symbol));
+const pageKey = (every: number, page: number, symbol: string, exchange: TradeSource = 'binance') => `${named(symbol, exchange)}:${every}:${page}`;
+export function peekRecordedPage(every: number, page: number, now = Date.now(), symbol = '', exchange: TradeSource = 'binance'): RecordedSnapshot[] | null {
+  const k = pageKey(every, page, symbol, exchange), hit = pages.get(k);
   if (!hit) return null;
   if (!hit.closed && now - hit.at >= 30000) return null;
-  pages.delete(pageKey(every, page, symbol)); pages.set(pageKey(every, page, symbol), hit); // refresh LRU order
+  pages.delete(k); pages.set(k, hit); // refresh LRU order
   return hit.rows;
 }
-export function loadRecordedPage(every: number, page: number, symbol: string): Promise<RecordedSnapshot[]> {
-  const k = pageKey(every, page, symbol);
+export function loadRecordedPage(every: number, page: number, symbol: string, exchange: TradeSource = 'binance'): Promise<RecordedSnapshot[]> {
+  const k = pageKey(every, page, symbol, exchange);
   const running = inflight.get(k);
   if (running) return running;
   const job = (async () => {
     const session = await recorderSession();
     if (pageUser !== session.user.id) { pages.clear(); pageUser = session.user.id; }
     const span = pageSpanMs(every), from = page * span, to = from + span, known = pages.get(k), since = refreshFrom(known, every, from);
-    const data = await recorderRead<RecordedSnapshot[]>('heatmap', symbol, { from: since, to, every, offset: 0, limit: RECORDED_PAGE_ROWS });
-    if (!data) throw new Error('History returned no response');
-    const rows = joinRows(known?.rows ?? [], data as RecordedSnapshot[], from, since);
+    const data = await readRows(symbol, exchange, { from: since, to, every, offset: 0, limit: RECORDED_PAGE_ROWS });
+    const rows = joinRows(known?.rows ?? [], data, from, since);
     pages.set(k, { at: Date.now(), fullAt: since > from && known ? known.fullAt : Date.now(), closed: to < Date.now() - 60000, rows });
     while (pages.size > 16) { const oldest = pages.keys().next().value; if (oldest === undefined) break; pages.delete(oldest); }
     return rows;
   })().finally(() => inflight.delete(k));
   inflight.set(k, job);
   return job;
+}
+// ---- One view of one or two recordings. Two are joined by time; a page counts as loaded once both parts are there.
+export async function loadRecordedOf(exchanges: readonly TradeSource[], windowMin: number, before: number, symbol: string): Promise<RecordedSnapshot[]> {
+  const [a, b] = await Promise.all(exchanges.map(x => loadRecorded(windowMin, before, symbol, x)));
+  return b ? joinRecorded(a!, b) : a ?? [];
+}
+export function peekPageOf(exchanges: readonly TradeSource[], every: number, page: number, now: number, symbol: string): RecordedSnapshot[] | null {
+  const [a, b] = exchanges.map(x => peekRecordedPage(every, page, now, symbol, x));
+  return exchanges.length > 1 ? (a && b ? joinRecorded(a, b) : null) : a ?? null;
+}
+export async function loadPageOf(exchanges: readonly TradeSource[], every: number, page: number, symbol: string): Promise<void> {
+  await Promise.all(exchanges.filter(x => !peekRecordedPage(every, page, Date.now(), symbol, x)).map(x => loadRecordedPage(every, page, symbol, x)));
 }
 export function clearRecordedPages() { pages.clear(); inflight.clear(); pageUser = null; }
 

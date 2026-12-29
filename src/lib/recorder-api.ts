@@ -3,7 +3,7 @@
 import { supabase } from '@/integrations/supabase/client';
 export type HistoryKind = 'heatmap' | 'footprint' | 'cvd' | 'profile' | 'status';
 const listeners = new Set<() => void>();
-let pairs = new Set<string>(), heatmapPairs = new Set<string>(), disabled = new Set<string>(), user: string | null = null;
+let pairs = new Set<string>(), heatmapPairs = new Set<string>(), bybitPairs = new Set<string>(), disabled = new Set<string>(), user: string | null = null;
 let discovered = false, discovery: Promise<void> | null = null, unavailable = false;
 let watching = false, generation = 0;
 const requests = new Map<string, Set<AbortController>>();
@@ -15,11 +15,16 @@ export const subscribeRecorder = (fn: () => void) => { listeners.add(fn); return
 export const isRecordedSymbol = (symbol: string) => !unavailable && pairs.has(symbol) && !disabled.has(symbol);
 // The heatmap can have more pairs than the other tools: a small recorder keeps the book and 5 s trade totals only.
 export const isRecordedHeatmap = (symbol: string) => isRecordedSymbol(symbol) || (!unavailable && heatmapPairs.has(symbol) && !disabled.has(symbol));
+// Bybit's recording fails on its own: Binance history goes on without it.
+const bybitKey = (symbol: string) => `${symbol}:bybit`;
+/** Exchanges whose recording the heatmap can read, as "binance" or "binance,bybit" (empty = none). A service that names no
+ *  exchanges has Binance only, and is never asked for Bybit. */
+export const recordedHeatmapExchanges = (symbol: string) => !isRecordedHeatmap(symbol) ? '' : bybitPairs.has(symbol) && !disabled.has(bybitKey(symbol)) ? 'binance,bybit' : 'binance';
 export const recorderDiscoveryReady = () => discovered || !recorderBaseUrl();
 export class HistoryUnavailable extends Error { constructor() { super('Recorded history unavailable; live data continues'); } }
 function resetSession(id: string | null) {
   if (id === user) return;
-  user = id; generation++; pairs.clear(); heatmapPairs.clear(); disabled.clear(); discovered = false; discovery = null; unavailable = false;
+  user = id; generation++; pairs.clear(); heatmapPairs.clear(); bybitPairs.clear(); disabled.clear(); discovered = false; discovery = null; unavailable = false;
   for (const set of requests.values()) for (const controller of set) controller.abort();
   publish();
 }
@@ -38,10 +43,10 @@ export async function recorderSession() {
   return data.session;
 }
 async function request<T>(path: string, params: Record<string, string | number>, symbol: string, lease = releases.get(symbol) ?? 0): Promise<T> {
-  const base = recorderBaseUrl();
-  if (!base || unavailable || disabled.has(symbol)) throw new HistoryUnavailable();
+  const base = recorderBaseUrl(), fault = params['exchange'] === 'bybit' ? bybitKey(symbol) : symbol;
+  if (!base || unavailable || disabled.has(symbol) || disabled.has(fault)) throw new HistoryUnavailable();
   const session = await recorderSession(), epoch = generation;
-  if (lease !== (releases.get(symbol) ?? 0) || unavailable || disabled.has(symbol)) throw new HistoryUnavailable();
+  if (lease !== (releases.get(symbol) ?? 0) || unavailable || disabled.has(symbol) || disabled.has(fault)) throw new HistoryUnavailable();
   const controller = new AbortController(), set = requests.get(symbol) ?? new Set<AbortController>();
   requests.set(symbol, set); set.add(controller);
   const timeout = setTimeout(() => controller.abort('timeout'), 12000);
@@ -55,7 +60,7 @@ async function request<T>(path: string, params: Record<string, string | number>,
     return body;
   } catch {
     if (epoch === generation && controller.signal.reason !== 'released') {
-      if (symbol) disabled.add(symbol); else unavailable = true;
+      if (symbol) disabled.add(fault); else unavailable = true;
       publish();
     }
     throw new HistoryUnavailable();
@@ -69,9 +74,9 @@ export async function ensureRecordedPairs(): Promise<void> {
   const epoch = generation;
   const job = (async () => {
     try {
-      const body = await request<{ pairs: string[]; heatmap?: string[] }>('pairs', {}, '');
+      const body = await request<{ pairs: string[]; heatmap?: string[]; exchanges?: Record<string, string[]> }>('pairs', {}, '');
       const valid = (list: string[]) => new Set(list.filter(s => typeof s === 'string' && /^[A-Z0-9]+USDT$/.test(s)));
-      if (epoch === generation) { pairs = valid(body.pairs); heatmapPairs = valid(Array.isArray(body.heatmap) ? body.heatmap : []); }
+      if (epoch === generation) { pairs = valid(body.pairs); heatmapPairs = valid(Array.isArray(body.heatmap) ? body.heatmap : []); bybitPairs = valid(Object.entries(body.exchanges ?? {}).filter(([, list]) => Array.isArray(list) && list.includes('bybit')).map(([symbol]) => symbol)); }
     } catch { /* quiet live-only fallback, no retry loop */ }
     finally { if (epoch === generation) { discovered = true; publish(); } }
   })().finally(() => { if (discovery === job) discovery = null; });

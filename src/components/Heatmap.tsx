@@ -1,10 +1,10 @@
-import { useRecordedHeatmap } from '@/hooks/use-recorded-symbol';
+import { useRecordedExchanges, useRecordedHeatmap } from '@/hooks/use-recorded-symbol';
 import { useEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react';
 import { Crosshair, History } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { heatColor, COLUMN_MS, type Column, type HeatTrade } from '@/lib/heatmap-data';
-import { LONG_WINDOWS, loadRetentionStats, recordedOldestMs, retentionLine, setRecordedOldest, type RetentionStats, buildNavColumns, fillGaps, historyRange, loadRecorded, loadRecordedPage, loadRecorderStatus, pageEvery, pageSpanMs, peekRecordedPage, recordedEvery, snapshotsToColumns, thinColumns, type RecordedSnapshot, type RecorderStatus } from '@/lib/heatmap-recorded';
+import { LONG_WINDOWS, loadRetentionStats, recordedOldestMs, retentionLine, setRecordedOldest, type RetentionStats, buildNavColumns, fillGaps, historyRange, loadPageOf, loadRecordedOf, loadRecorderStatus, pageEvery, pageSpanMs, peekPageOf, recordedEvery, snapshotsToColumns, thinColumns, type RecordedSnapshot, type RecorderStatus } from '@/lib/heatmap-recorded';
 import { SPHERE_CELL_PX, SPHERE_MAX_R, bubbleNumber, gatherSpheres, joinSpheres, sphereRadius, sphereReference, type SphereTrade } from '@/lib/heatmap-bubbles';
 import { DEFAULT_PRO, HEATMAP_PRO_KEY, bookScale, restoreProSettings, scaleDue, columnFlows, volumeBars, sessionProfile, replayAdvance, type BookScale, type ProSettings, type ColumnFlow } from '@/lib/heatmap-pro';
 import { candleBodyWidth, heatCandleSeconds, heatCandles } from '@/lib/heatmap-candles';
@@ -17,8 +17,10 @@ import { HEATMAP_VIEW_DEFAULT } from '@/lib/edit-panel';
 import { RestFilter } from '@/lib/heatmap-rest';
 import { DEFAULT_WALLS, HEATMAP_WALLS_KEY, WALL_STATUS_LABEL, eatenText, wallEaten, detectWalls, restoreWallSettings, wallAge, wallAlpha, wallThreshold, wallWidth, type Wall, type WallSettings } from '@/lib/heatmap-walls';
 import { HEATMAP_UNIT_KEY, restoreHeatmapUnit, type HeatmapUnit } from '@/lib/terminal-state';
-import { bookDepthSpan, calibrateHeatmap, dropInsaneCalibration, getHeatmapEntry, persistHeatmaps, refineHeatmapRows, type HeatSource } from '@/lib/heatmap-store';
-import { orderBook } from '@/lib/order-book';
+import { MAX_DEPTH_SPAN_RATIO, bookDepthSpan, calibrateHeatmap, dropInsaneCalibration, getHeatmapEntry, persistHeatmaps, refineHeatmapRows, type HeatSource } from '@/lib/heatmap-store';
+import { orderBook, secondBook } from '@/lib/order-book';
+import { holdTradeSources, type HeldTrade, type TradeSource } from '@/lib/live-price';
+import { ALONE_AFTER_MS, HEAT_EXCHANGES, HEAT_EXCHANGE_KEY, HEAT_EXCHANGE_LABEL, bookEdges, exchangeNote, exchangesOf, hasExchangeChoice, priceExchange, recordedFor, restoreHeatExchange, type HeatExchange } from '@/lib/heatmap-exchange';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
 import { niceStep, depthRowSize } from '@/lib/tool-layout';
 import { SlotGrid, fitPriceView, priceExtent, rowGrouping, slotSeconds, steadyPriceView, type PriceView } from '@/lib/heatmap-grid';
@@ -45,7 +47,14 @@ function compact(n: number): string {
 }
 
 export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, floating = false, paused = false }: { symbol: string; spec: PriceSpec | undefined; bridge: MutableRefObject<TradeBridge>; historySource?: 'binance' | 'bybit'; mobile?: boolean; floating?: boolean; paused?: boolean }) {
-  const recordedPair = useRecordedHeatmap(symbol);
+  const recordedAny = useRecordedHeatmap(symbol), recordedList = useRecordedExchanges(symbol);
+  // Gold only: Binance, Bybit or both, for the order book, the trades and the recorded history.
+  const [picked, setPicked] = useState<HeatExchange>(() => { try { return restoreHeatExchange(localStorage.getItem(HEAT_EXCHANGE_KEY)); } catch { return 'binance'; } });
+  const pickExchange = (next: HeatExchange) => { setPicked(next); try { localStorage.setItem(HEAT_EXCHANGE_KEY, next); } catch { /* unavailable browser storage */ } };
+  const choice = hasExchangeChoice(symbol) && !toolDemoEnabled() ? picked : null;
+  const recordedKey = choice ? recordedFor(choice, recordedList.split(',') as TradeSource[]).join(',') : 'binance';
+  const recordedPair = choice ? recordedKey !== '' : recordedAny;
+  const [exchangeText, setExchangeText] = useState('');
   // Paused (minimized window) skips drawing only; column collection keeps running.
   const pausedRef = useRef(paused); pausedRef.current = paused;
   const mobileRef = useRef(mobile); mobileRef.current = mobile;
@@ -122,11 +131,18 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
   useEffect(() => { redrawRef.current?.(); }, [intensity, windowMin, grouping, minBubble, bubblesOn, bubbleUnit, walls, pro, showLadder, showPanels]);
 
   // BTCUSDT history is recorded from Binance, so the live book stays on Binance too (whatever Auto picks for the price).
+  // Gold follows the exchange picked on the heatmap; "Both" adds Bybit's book as a second one.
+  const bookSource = choice ? priceExchange(choice) : recordedPair ? 'binance' : null;
   useEffect(() => {
-    if (!recordedPair || toolDemoEnabled()) return;
-    orderBook.preferSource(symbol, 'binance');
+    if (!bookSource || toolDemoEnabled()) return;
+    orderBook.preferSource(symbol, bookSource);
     return () => orderBook.preferSource(symbol, null);
-  }, [symbol, recordedPair]);
+  }, [symbol, bookSource]);
+  useEffect(() => {
+    if (choice !== 'both') return;
+    secondBook.configure(symbol, 'bybit', true);
+    return () => secondBook.configure('', null, false);
+  }, [symbol, choice]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -139,9 +155,18 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     const demo = toolDemoEnabled();
     const demoPrice = symbol === 'ETHUSDT' ? 3000 : symbol === 'DOGEUSDT' ? .15 : 68000;
     const fixture = demo ? demoHeatmap(demoPrice, depthRowSize(demoPrice * .003, specRef.current?.minMove ?? .1)) : null;
+    // Gold: the picked exchange's own books, trades and price; every other pair follows the live price's exchange.
+    const follow: TradeSource | null = choice && !demo ? priceExchange(choice) : null, wanted = choice ? exchangesOf(choice) : [], recordedFrom = recordedKey.split(',') as TradeSource[];
+    const own = { price: NaN, direction: 0 };
+    const bookOf = (x: TradeSource) => choice === 'both' && x === 'bybit' ? secondBook : orderBook;
+    const inSync = (x: TradeSource) => { const d = bookOf(x).debug(); return d.enabled && d.state === 'Synced' && d.source === x && d.symbol === symbol; };
+    const midOf = (x: TradeSource) => { if (!inSync(x)) return null; const d = bookOf(x).debug(); return d.bestBid !== null && d.bestAsk !== null ? (d.bestBid + d.bestAsk) / 2 : null; };
+    const latest = () => { const tick = bridge.current.latest; return !follow ? tick : Number.isFinite(own.price) ? own : tick?.exchange === follow ? tick : null; };
+    const priceNow = () => { const p = latest()?.price; if (p !== undefined || !follow) return p; for (const x of wanted) { const mid = midOf(x); if (mid !== null) return mid; } return undefined; };
+    let aloneSince = 0, aloneBook: TradeSource | undefined, edges: { lo: number; hi: number } | null = null;
     // History lives in the module-level store keyed by source:symbol; remounts,
     // tab switches and setting changes never clear it. Only a source change does.
-    let entry = fixture ? {buffer:fixture.buffer,restored:true,calibrated:true,depthSpan:fixture.span} : getHeatmapEntry(orderBook.debug().source as HeatSource, symbol, bridge.current.latest?.price ?? NaN);
+    let entry = fixture ? {buffer:fixture.buffer,restored:true,calibrated:true,depthSpan:fixture.span} : choice ? getHeatmapEntry(choice, symbol, priceNow() ?? NaN, true) : getHeatmapEntry(orderBook.debug().source as HeatSource, symbol, bridge.current.latest?.price ?? NaN);
     let buffer = fixture?.buffer ?? entry.buffer;
     let depthSpan = fixture?.span ?? entry.depthSpan;
     const grid = new SlotGrid();
@@ -155,7 +180,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     let flows: ColumnFlow[] = [], flowAt = new Map<number, ColumnFlow>(), flowsAt = 0, flowsKey = '', profile: ReturnType<typeof sessionProfile> = { bins: new Map(), buys: new Map(), poc: null, from: null }, profileAt = 0;
     const gate = new AlertGate(), mountedAt = Date.now(); let alertMarkerAt = Date.now(), tapeAt = 0;
     off.width = OFF_SLOTS;
-    let source = orderBook.debug().source;
+    let source: string = follow ? choice! : orderBook.debug().source;
     let stopped = false, hidden = document.hidden, frame = 0, dirty = true;
     let bubbleHits: { x: number; y: number; radius: number; price: number; time: number; trade: HeatTrade }[] = [];
     // Wall lines are re-detected at most once per second (or on a settings change), never per frame.
@@ -184,7 +209,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       const k = `${every}:${p}`;
       if (navPending.has(k) || Date.now() - (navFailedAt.get(k) ?? 0) < 10000) return;
       navPending.add(k); setNavLoading(true);
-      void loadRecordedPage(every, p, symbol).then(() => { if (stopped) return; navKey = ''; setHistoryError(null); dirty = true; schedule(); })
+      void loadPageOf(recordedFrom, every, p, symbol).then(() => { if (stopped) return; navKey = ''; setHistoryError(null); dirty = true; schedule(); })
         .catch(error => { navFailedAt.set(k, Date.now()); if (!stopped) setHistoryError(error instanceof Error ? error.message : String(error)); })
         .finally(() => { navPending.delete(k); if (!stopped && !navPending.size) setNavLoading(false); });
     };
@@ -195,13 +220,13 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       let complete = true;
       for (let p = first; p <= last; p++) {
         const ck = `${every}:${p}:${buffer.bucket}:${expand ? 1 : 0}`;
-        let rows = peekRecordedPage(every, p, Date.now(), symbol);
+        let rows = peekPageOf(recordedFrom, every, p, Date.now(), symbol);
         // An open page being refreshed keeps showing its previous rows until the new ones arrive.
         if (!rows) { requestPage(every, p); rows = decodeCache.rowsOf(ck); if (!rows) continue; }
         if (!decodeCache.collect(ck, rows, from, end, row => snapshotsToColumns([row], buffer.bucket, every, expand), budget, out)) complete = false;
       }
       // Prefetch the next older page so dragging back stays fast.
-      if ((first - 1) * span >= recordedOldestMs(Date.now(), symbol) && !peekRecordedPage(every, first - 1, Date.now(), symbol)) requestPage(every, first - 1);
+      if ((first - 1) * span >= recordedOldestMs(Date.now(), symbol) && !peekPageOf(recordedFrom, every, first - 1, Date.now(), symbol)) requestPage(every, first - 1);
       return { cols: out, complete };
     };
     // Paused views and long live windows: a time-linear grid of the whole window.
@@ -222,7 +247,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     const requestHistory = (w: number, before: number) => {
       if (loading || (requestedWindow === w && Date.now() - recCheckedAt < 10000)) return;
       loading = true; requestedWindow = w; recCheckedAt = Date.now();
-      void loadRecorded(w, before, symbol).then(rows => {
+      void loadRecordedOf(recordedFrom, w, before, symbol).then(rows => {
         if (stopped || controls.current.windowMin !== w) return;
         if (rows !== recRows) decodeCache.drop('short:');
         recRows = rows; recFor = w; shortKey = '';
@@ -277,30 +302,49 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     const slotOf = (col: Column) => ((Math.floor(col.time / stepMsCur) % OFF_SLOTS) + OFF_SLOTS) % OFF_SLOTS;
 
     // Trades flow in through the bridge; every trade is aggregated immediately.
-    heatTape.open(symbol);
+    heatTape.open(choice ? `${symbol}:${choice}` : symbol);
     const onTrade = (tick: { price: number; time?: number; size?: number; side?: 'Buy' | 'Sell'; tradeCount?: number }) => {
       if (!demo && tick.size !== undefined) { buffer.trade(tick.price, tick.size, tick.side, tick.tradeCount); heatTape.push({ t: tick.time ?? Date.now(), price: tick.price, coin: tick.size, notional: tick.price * tick.size, side: tick.side ?? 'Buy' }); }
     };
-    bridge.current.heat = onTrade;
+    // A trade of the second exchange stays at its own price and size; it never moves the price line.
+    const onHeld = (exchange: TradeSource, tick: HeldTrade) => {
+      if (tick.size === undefined) return;
+      const leads = exchange === follow;
+      if (leads) { if (tick.price !== own.price) own.direction = Number.isFinite(own.price) ? Math.sign(tick.price - own.price) : 0; own.price = tick.price; }
+      buffer.trade(tick.price, tick.size, tick.side, tick.tradeCount, leads);
+      heatTape.push({ t: tick.time, price: tick.price, coin: tick.size, notional: tick.price * tick.size, side: tick.side ?? 'Buy', exchange });
+    };
+    const dropHold = follow ? holdTradeSources(symbol, wanted, onHeld) : null;
+    if (!follow) bridge.current.heat = onTrade;
 
     // One snapshot column per second; keep collecting while hidden, marking the gap.
     const timer = setInterval(() => {
       if (demo) { setCollected(buffer.columns.length); dirty = true; return; }
       const dbg = orderBook.debug();
-      if (dbg.source !== source) { source = dbg.source; setLiveBinance((historySource ?? source) === 'binance'); entry = getHeatmapEntry(source as HeatSource, symbol, bridge.current.latest?.price ?? NaN); buffer = entry.buffer;depthSpan=entry.depthSpan;scale=null;view.current.center = NaN; }
+      if (!follow && dbg.source !== source) { source = dbg.source; setLiveBinance((historySource ?? source) === 'binance'); entry = getHeatmapEntry(source as HeatSource, symbol, bridge.current.latest?.price ?? NaN); buffer = entry.buffer;depthSpan=entry.depthSpan;scale=null;view.current.center = NaN; }
       setRecordedAvail(recordedOn());
-      const price = bridge.current.latest?.price ?? dbg.bestBid ?? NaN;
+      // One of two books missing: a gap first, and only when it stays away the other one alone (said beside the choice).
+      const ready = wanted.filter(inSync), half = follow !== null && ready.length > 0 && ready.length < wanted.length;
+      if (half && aloneBook !== ready[0]) aloneSince = Date.now(); // also when the two books swap places
+      aloneBook = half ? ready[0] : undefined;
+      const alone = half && Date.now() - aloneSince >= ALONE_AFTER_MS, pair = choice === 'both' && ready.length === 2;
+      if (follow) {
+        const a = pair ? midOf('binance') : null, b = pair ? midOf('bybit') : null;
+        setExchangeText(exchangeNote(choice!, ready, alone, a !== null && b !== null ? b - a : null));
+        edges = pair ? bookEdges(orderBook.bids.levels.keys(), orderBook.asks.levels.keys()) : null;
+      }
+      const price = follow ? priceNow() ?? NaN : bridge.current.latest?.price ?? dbg.bestBid ?? NaN;
       if (!Number.isFinite(price)) return;
       // Keep recording the book while the tab is hidden; only drawing pauses. Mark a gap only when the book is not synced.
-      if (dbg.enabled && dbg.state === 'Synced') {
-        const bids = orderBook.bids.levels, asks = orderBook.asks.levels;
+      if (follow ? alone || (ready.length > 0 && ready.length === wanted.length) : dbg.enabled && dbg.state === 'Synced') {
+        const shownBook = follow ? bookOf(ready[0]!) : orderBook, bids = shownBook.bids.levels, asks = shownBook.asks.levels;
         const wasCalibrated = !dropInsaneCalibration(entry, price, symbol) && entry.calibrated;
-        if (!entry.calibrated) calibrateHeatmap(source as HeatSource, symbol, entry, bookDepthSpan(bids.keys(), asks.keys(), price), specRef.current?.minMove ?? .01);
+        if (!entry.calibrated) calibrateHeatmap(source as HeatSource, symbol, entry, choice === 'both' ? price * MAX_DEPTH_SPAN_RATIO : bookDepthSpan(bids.keys(), asks.keys(), price), specRef.current?.minMove ?? .01);
         if (!entry.calibrated) return;
         refineHeatmapRows(source as HeatSource, symbol, entry, specRef.current?.minMove ?? .01);
         depthSpan = entry.depthSpan;
         if (!wasCalibrated) view.current.center = NaN;
-        buffer.sample(Date.now(), bids, asks, price);
+        buffer.sample(Date.now(), bids, asks, price, false, pair ? { bids: secondBook.bids.levels, asks: secondBook.asks.levels } : undefined);
       }
       // Unsynced seconds (resync/reconnect) become marked gaps so the time grid stays continuous;
       // recorded history fills them for BTCUSDT and nothing is invented elsewhere.
@@ -360,7 +404,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       const dbg0 = orderBook.debug();
       moreWork = false;
       const cols = windowColumns(HW);
-      const price = fixture ? demoPrice : bridge.current.latest?.price ?? cols.at(-1)?.price ?? NaN;
+      const price = fixture ? demoPrice : priceNow() ?? cols.at(-1)?.price ?? NaN;
       // Auto-fit follows the price movement on screen (paused 10s after a manual zoom or drag); far walls are a zoom away.
       const extent = priceExtent(cols), fresh = !Number.isFinite(view.current.center) || !(view.current.band > 0);
       if (Number.isFinite(price) && (fresh || (c.pro.autoFit && !navOn() && Date.now() - userAt > 10000))) {
@@ -602,9 +646,20 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       const dbg = orderBook.debug();
       if (aheadW) {
         ctx.save(); ctx.lineWidth = 2; ctx.setLineDash([16, 12]);
-        for (const [p, color] of [[dbg.bestAsk, cDown], [dbg.bestBid, cUp]] as const) { if (demo || p === null) continue; const y = Math.round(priceToY(p, top, band, H) + (color === cDown ? -1.5 : 1.5)); if (y < 0 || y > H) continue; ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(HW + 6, y); ctx.lineTo(W - 10, y); ctx.stroke(); }
+        for (const [p, color] of [[dbg.bestAsk, cDown], [dbg.bestBid, cUp]] as const) { if (demo || p === null || (follow && dbg.source !== follow)) continue; const y = Math.round(priceToY(p, top, band, H) + (color === cDown ? -1.5 : 1.5)); if (y < 0 || y > H) continue; ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(HW + 6, y); ctx.lineTo(W - 10, y); ctx.stroke(); }
         ctx.restore();
         ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillRect(Math.round(HW) - .5, 0, 1.5, H); // now
+        // Both exchanges: where Binance's own book ends, so the thinner rows beyond are not read as orders pulled or missing.
+        if (edges) {
+          ctx.save(); ctx.font = `${mobileRef.current ? 9 : 10}px sans-serif`; ctx.textAlign = 'right'; ctx.lineWidth = 1; ctx.setLineDash([2, 4]);
+          for (const [p, up] of [[edges.hi, true], [edges.lo, false]] as const) {
+            const y = Math.round(priceToY(p, top, band, H)) + .5; if (y < 14 || y > H - 14) continue;
+            ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.beginPath(); ctx.moveTo(HW + 6, y); ctx.lineTo(W - 4, y); ctx.stroke();
+            const text = up ? 'Binance ends · Bybit above' : 'Binance ends · Bybit below', tw = ctx.measureText(text).width, ty = up ? y - 4 : y + 11;
+            ctx.globalAlpha = .8; ctx.fillStyle = cBg; ctx.fillRect(W - tw - 8, ty - 9, tw + 6, 12); ctx.globalAlpha = 1; ctx.fillStyle = cText; ctx.fillText(text, W - 5, ty);
+          }
+          ctx.restore();
+        }
       }
 
       // Axes.
@@ -643,7 +698,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       // Price tag on the right axis, green/red by direction.
       if (Number.isFinite(price)) {
         const y = Math.min(H - 8, Math.max(8, priceToY(price, top, band, H)));
-        const up = (bridge.current.latest?.direction ?? 0) >= 0;
+        const up = (latest()?.direction ?? 0) >= 0;
         ctx.font = axisFont; ctx.textAlign = 'left'; ctx.lineWidth = 1.5;
         ctx.fillStyle = cBg; ctx.fillRect(W + 1, y - 10, AXIS_W - 2, 20); ctx.strokeStyle = up ? cUp : cDown; ctx.strokeRect(W + 1.75, y - 9.25, AXIS_W - 3.5, 18.5);
         ctx.fillStyle = cText; ctx.fillText(specRef.current ? formatPrice(price, specRef.current) : String(price), W + 7, y + 4.5);
@@ -769,7 +824,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     const goTo = (end: number) => { nav.current.end = clampEnd(end); nav.current.pendingCenter = true; navKey = ''; setLive(false); dirty = true; schedule(); };
     const goLive = () => {
       nav.current.end = null; nav.current.pendingCenter = false; navKey = ''; setLive(true);
-      const p = fixture ? demoPrice : bridge.current.latest?.price;
+      const p = fixture ? demoPrice : priceNow();
       if (p !== undefined && Number.isFinite(p)) view.current.center = p;
       dirty = true; schedule();
     };
@@ -797,7 +852,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     };
 
     // Price zoom limits: a few rows up close, ten percent of the price far out.
-    const clampBand = (band: number) => Math.min((bridge.current.latest?.price ?? view.current.center) * .1, Math.max(buffer.bucket * 12, band));
+    const clampBand = (band: number) => Math.min((priceNow() ?? view.current.center) * .1, Math.max(buffer.bucket * 12, band));
     // Wheel: plot zooms time (window steps); price axis or pinch zooms price; Shift/sideways swipe scrolls time.
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
@@ -933,9 +988,10 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       canvas.removeEventListener('pointercancel', onUp);
       redrawRef.current = null; centerRef.current = null; resetViewRef.current = null; navApi.current = null; replayApi.current = null; clearInterval(replayTimer); replayRef.current.on = false; replayRef.current.playing = false;
       canvas.removeEventListener('pointerleave', onLeave);
+      dropHold?.();
       if (bridge.current.heat === onTrade) bridge.current.heat = null;
     };
-  }, [symbol, bridge, historySource, recordedPair]);
+  }, [symbol, bridge, historySource, recordedPair, choice, recordedKey]);
 
   const center = () => centerRef.current?.();
   const control = 'text-t-muted hover:bg-t-border/50 hover:text-t-text';
@@ -954,6 +1010,15 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
   });
   useEffect(() => () => heatmapUi.publish(null), []);
   const replayButton = (cls: string, icon: string) => <Button variant="ghost" size="sm" aria-pressed={replayOn} disabled={!recordedAvail && collected < 120} onClick={() => setReplayOn(v => { if (v) replayApi.current?.exit(); return !v; })} className={`${cls} ${replayOn ? 'bg-t-accent text-t-bg hover:bg-t-accent/90' : control}`}><History className={icon} />Replay</Button>;
+  // Which exchange the picture shows stays in sight on every screen size.
+  const recordedLabel = `Recorded history: ${recordedKey.split(',').map(x => HEAT_EXCHANGE_LABEL[x as TradeSource]).join(' + ')}${choice === 'both' && !recordedKey.includes(',') ? ' only' : ''}`;
+  const exchangeLine = [exchangeText, choice === 'bybit' && recordedAny && !recordedPair ? 'Live only, no Bybit recording yet' : ''].filter(Boolean).join(' · ');
+  const exchangePicker = choice && <span className="flex min-w-0 items-center gap-2">
+    <span role="group" aria-label="Exchange for the order book and trades" data-testid="heatmap-exchange" className="flex shrink-0 overflow-hidden rounded border border-t-border">
+      {HEAT_EXCHANGES.map(x => <Button key={x} variant="ghost" size="sm" aria-pressed={choice === x} onClick={() => pickExchange(x)} title={x === 'both' ? 'Binance and Bybit orders and trades, each at its own price. Price and candles follow Binance.' : `${HEAT_EXCHANGE_LABEL[x]} orders and trades only`} className={`rounded-none text-xs ${mobile ? 'h-10 px-3' : 'h-6 px-2'} ${choice === x ? 'bg-t-accent text-t-bg hover:bg-t-accent/90' : control}`}>{HEAT_EXCHANGE_LABEL[x]}</Button>)}
+    </span>
+    {exchangeLine && <span data-testid="heatmap-exchange-note" title={exchangeLine} className="min-w-0 truncate text-t-muted tabular-nums">{exchangeLine}</span>}
+  </span>;
   return <div style={{ '--heat-bg': HEAT_LOOK.ground, '--heat-text': HEAT_LOOK.text, '--heat-grid': HEAT_LOOK.line } as CSSProperties} className={`heatmap-surface relative flex h-full w-full flex-col ${mobile || floating ? 'min-h-0' : 'min-h-80'}`} data-testid="heatmap">
     {mobile ? <div className="flex h-11 shrink-0 items-center gap-2 border-b border-t-border px-2 text-xs">
       <span className="min-w-0 flex-1 truncate font-semibold text-t-text">{symbol} · Heatmap · {windowLabel(windowMin)}</span>
@@ -965,10 +1030,12 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       <span className="font-semibold text-t-text">{symbol} · Heatmap</span>
       <Button variant="ghost" size="sm" onClick={center} className={`h-6 px-2 text-xs ${control}`} title="Center on the current price"><Crosshair className="size-3" />Center</Button>
       {replayButton('h-6 px-2 text-xs', 'size-3')}
+      {exchangePicker}
       {!live && liveButton('h-6 px-2 text-xs')}
       <span className="basis-full text-[10px] text-t-muted tabular-nums"><span data-testid="history-kept">{retentionText}</span>{!recordedAvail && !toolDemoEnabled() && !recordedPair && <> · <span data-testid="recorded-only">Live history only</span></>}{recordedAvail && <> · <span data-testid="history-range">{historyText}</span></>}</span>
     </div>
     </>}
+    {mobile && exchangePicker && <div className="flex shrink-0 items-center border-b border-t-border px-2 py-1 text-xs">{exchangePicker}</div>}
     {replayOn && <ReplayBar mobile={mobile} replayRef={replayRef} api={replayApi} minTime={recordedAvail ? recordedOldestMs(Date.now(), symbol) : Date.now() - collected * 1000} onExit={() => { replayApi.current?.exit(); setReplayOn(false); }} />}
     <div className="flex min-h-0 flex-1">
     <div className="relative min-h-0 flex-1">
@@ -979,7 +1046,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       <div ref={tooltipRef} data-testid="heatmap-tooltip" className="pointer-events-none absolute z-10 hidden rounded border border-t-border bg-t-panel/95 px-2 py-1 text-[10px] tabular-nums text-t-text" />
       {!toolDemoEnabled() && !recordedShown && collected < 60 && <span role="status" className="pointer-events-none absolute bottom-2 left-3 text-[10px] mobile:text-xs text-t-muted">● Collecting data… {(collected / 60).toFixed(1)} min</span>}
       {historyError && <span role="alert" className="pointer-events-none absolute bottom-8 left-3 right-3 rounded bg-t-panel/95 px-2 py-1 text-xs text-t-warning">History could not load: {historyError}</span>}
-      {recordedShown && <span data-testid="recorded-label" className="pointer-events-none absolute top-2 left-3 text-[10px] mobile:text-xs text-t-muted">{liveBinance ? 'Recorded history' : `Recorded history: Binance ${symbol}`}</span>}
+      {recordedShown && <span data-testid="recorded-label" className="pointer-events-none absolute top-2 left-3 text-[10px] mobile:text-xs text-t-muted">{choice ? recordedLabel : liveBinance ? 'Recorded history' : `Recorded history: Binance ${symbol}`}</span>}
       {admin && <span data-testid="recorder-status" className="pointer-events-none absolute top-6 left-3 text-[10px] text-t-muted tabular-nums">{status ? `Recorder: last ${status.last ? new Date(status.last).toLocaleTimeString('en-US', { hour12: false }) : '—'} · ${status.lastHour}/h · gaps>15s ${status.gaps} (max ${Math.round(status.maxGapSec)}s) · ${status.lastSource ?? '—'}` : 'Recorder: …'}</span>}
       {priceOnlyFrom !== null && !recordedShown && <span data-testid="price-only-label" className="pointer-events-none absolute text-[10px] mobile:text-xs text-t-muted" style={{ left: 12, top: 50 }}>Price and trades only.{priceOnlyFrom > 0 ? ` Order book colors start at ${new Date(priceOnlyFrom).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false })}` : ''}</span>}
       {layoutBox.panelsH > 0 && !mobile && <div role="separator" aria-label="Resize lower panels" aria-orientation="horizontal" className="absolute left-0 right-0 z-10 h-1.5 -translate-y-1/2 cursor-row-resize hover:bg-t-accent/40" style={{ top: layoutBox.H }}
