@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fillGaps, historyRange, loadRecorded, loadRecorderStatus, recordedEvery, snapshotToColumn, snapshotsToColumns, thinColumns } from '@/lib/heatmap-recorded';
+import { fillGaps, historyRange, loadRecorded, loadRecordedOf, loadRecorderStatus, recordedEvery, snapshotToColumn, snapshotsToColumns, thinColumns } from '@/lib/heatmap-recorded';
 import type { Column } from '@/lib/heatmap-data';
 import { ROWS } from '@/lib/heatmap-data';
 
@@ -162,5 +162,12 @@ describe('history of another exchange', () => {
     mocks.page.mockResolvedValueOnce({ data: [row('binance')], error: null }); expect((await loadRecorded(15, at + 1000, 'XAUUSDT'))[0]!.source).toBe('binance'); expect(mocks.rpc.mock.calls[0]![1]).not.toHaveProperty('exchange');
     mocks.page.mockResolvedValueOnce({ data: [row('binance')], error: null }); await expect(loadRecorded(15, at + 1000, 'XAUUSDT', 'bybit')).rejects.toThrow();
     mocks.page.mockResolvedValueOnce({ data: [row('bybit')], error: null }); expect((await loadRecorded(15, at + 1000, 'XAUUSDT', 'bybit'))[0]!.source).toBe('bybit'); expect(mocks.rpc.mock.calls.at(-1)![1]).toMatchObject({ exchange: 'bybit' });
+  });
+  it('one exchange failing leaves the other one on screen; only both failing is an error', async () => {
+    const t = at + 9_000_000;
+    mocks.page.mockResolvedValueOnce({ data: null, error: { message: 'down' } }).mockResolvedValueOnce({ data: [row('bybit')], error: null });
+    expect((await loadRecordedOf(['binance', 'bybit'], 15, t, 'XAUUSDT')).map(r => r.source)).toEqual(['bybit']);
+    mocks.page.mockResolvedValue({ data: null, error: { message: 'down' } });
+    await expect(loadRecordedOf(['binance', 'bybit'], 15, t + 9_000_000, 'XAUUSDT')).rejects.toThrow();
   });
 });

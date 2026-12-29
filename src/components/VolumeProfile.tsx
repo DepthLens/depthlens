@@ -45,7 +45,7 @@ export function VolumeProfile({ chartRef, hostRef, source, symbol, settings, spe
       const p=buildProfile(data.candles,data.live,bottom,top,spec.minMove,settings,from,to,previousStep);previousStep=p.step;
       fromTime=from;toTime=to;
       primitive.rows=p.rows;primitive.total=p.total;primitive.split=p.split;primitive.delta=settings.delta&&p.split;primitive.nodes=settings.nodes?profileNodes(p.rows):[];dirty=false;
-      note.textContent=prefix+(data.error||(!p.total?'Loading volume history…':`VPVR · ${settings.range} · ${p.rows.length} rows · value area ${settings.valueArea}%${from<now-3*86400000?' · Showing last 3 days':''}${demo?'':' · Estimated from 1m candles, live trades exact'}`));
+      note.textContent=prefix+(data.error||(!p.total?(data.candles.length?'No volume data for this part of the chart · about the last 3 days are kept':'Loading volume history…'):`VPVR · ${settings.range} · ${p.rows.length} rows · value area ${settings.valueArea}%${from<now-3*86400000?' · Showing last 3 days':''}${demo?'':' · Estimated from 1m candles, live trades exact'}`));
       note.dataset['total']=String(p.total);note.dataset['rows']=String(p.rows.length);note.dataset['source']=source;delete note.dataset['coverage'];
       setLines(p);
       primitive.refresh();

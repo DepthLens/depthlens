@@ -14,12 +14,12 @@ const publish = () => { for (const fn of listeners) fn(); };
 export const subscribeRecorder = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 export const isRecordedSymbol = (symbol: string) => !unavailable && pairs.has(symbol) && !disabled.has(symbol);
 // The heatmap can have more pairs than the other tools: a small recorder keeps the book and 5 s trade totals only.
-export const isRecordedHeatmap = (symbol: string) => isRecordedSymbol(symbol) || (!unavailable && heatmapPairs.has(symbol) && !disabled.has(symbol));
-// Bybit's recording fails on its own: Binance history goes on without it.
-const bybitKey = (symbol: string) => `${symbol}:bybit`;
+export const isRecordedHeatmap = (symbol: string) => isRecordedSymbol(symbol) || (!unavailable && heatmapPairs.has(symbol) && !disabled.has(symbol) && !(bybitPairs.has(symbol) && disabled.has(bookKey(symbol, 'binance')) && disabled.has(bookKey(symbol, 'bybit'))));
+// Where two exchanges are recorded each one's book fails on its own: the heatmap goes on with the other.
+const bookKey = (symbol: string, exchange: 'binance' | 'bybit') => `${symbol}:${exchange}`;
 /** Exchanges whose recording the heatmap can read, as "binance" or "binance,bybit" (empty = none). A service that names no
  *  exchanges has Binance only, and is never asked for Bybit. */
-export const recordedHeatmapExchanges = (symbol: string) => !isRecordedHeatmap(symbol) ? '' : bybitPairs.has(symbol) && !disabled.has(bybitKey(symbol)) ? 'binance,bybit' : 'binance';
+export const recordedHeatmapExchanges = (symbol: string) => !isRecordedHeatmap(symbol) ? '' : !bybitPairs.has(symbol) ? 'binance' : (['binance', 'bybit'] as const).filter(x => !disabled.has(bookKey(symbol, x))).join(',');
 export const recorderDiscoveryReady = () => discovered || !recorderBaseUrl();
 export class HistoryUnavailable extends Error { constructor() { super('Recorded history unavailable; live data continues'); } }
 function resetSession(id: string | null) {
@@ -43,7 +43,7 @@ export async function recorderSession() {
   return data.session;
 }
 async function request<T>(path: string, params: Record<string, string | number>, symbol: string, lease = releases.get(symbol) ?? 0): Promise<T> {
-  const base = recorderBaseUrl(), fault = params['exchange'] === 'bybit' ? bybitKey(symbol) : symbol;
+  const base = recorderBaseUrl(), fault = params['exchange'] === 'bybit' ? bookKey(symbol, 'bybit') : path === 'heatmap' && bybitPairs.has(symbol) ? bookKey(symbol, 'binance') : symbol;
   if (!base || unavailable || disabled.has(symbol) || disabled.has(fault)) throw new HistoryUnavailable();
   const session = await recorderSession(), epoch = generation;
   if (lease !== (releases.get(symbol) ?? 0) || unavailable || disabled.has(symbol) || disabled.has(fault)) throw new HistoryUnavailable();

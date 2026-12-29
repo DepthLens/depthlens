@@ -5,7 +5,7 @@ import { ROWS, type Column, type HeatTrade } from './heatmap-data';
 import { niceStep } from './tool-layout';
 
 export const SLOT_MIN_PX = 1; // a slot never gets thinner than this
-export const ROW_MIN_PX = 3; // nor a price row
+export const ROW_MIN_PX = 2.5; // nor a price row: an order is a line of a few pixels with softer rows around it, not a brick
 const SLOT_SECS = [1, 2, 3, 5, 10, 15, 20, 30, 60, 120, 300, 600, 900, 1800, 3600];
 
 /** Seconds per slot: the finest step (a multiple of what the data has) that still gives every slot SLOT_MIN_PX. */
@@ -45,6 +45,7 @@ export function joinColumns(part: readonly Column[], time: number, bucket: numbe
   if (!books.length && priced.length) out.priceOnly = true;
   if (part.every(c => c.empty)) out.empty = true;
   if (part.some(c => c.recorded)) out.recorded = true;
+  if (books.length && books.every(c => c.rowStep)) out.rowStep = Math.max(...books.map(c => c.rowStep!));
   if (bar) out.bar = bar;
   if (part.some(c => c.mixed)) out.mixed = true;
   return out;
@@ -121,3 +122,21 @@ export function steadyPriceView(current: PriceView, wanted: PriceView, extent: {
   const inside = Math.max(extent.hi, price) <= top - edge && Math.min(extent.lo, price) >= bottom + edge;
   return inside && ratio > .72 && ratio < 1.3 ? current : wanted;
 }
+
+/** Dragging the price axis from `from` to `to` (px from the top): how much the price range grows, by the candle chart's own rule. */
+export function axisDragScale(from: number, to: number, height: number): number {
+  const pad = Math.max(1, height - 1) * .2, up = (y: number) => Math.max(0, height - y) + pad;
+  return Math.max(.1, up(from) / up(to));
+}
+
+/** The price is in the range, not on its very edge. */
+export const holdsPrice = (view: PriceView, price: number) => Math.abs(price - view.center) <= view.band * .46;
+/** A range set by hand keeps its height; it only moves on when the price leaves it. */
+export const followPriceView = (current: PriceView, price: number): PriceView => holdsPrice(current, price) ? current : { center: price, band: current.band };
+/** True while any price on screen, or a book reaching `reach` to both sides of it, can be seen in the range. */
+export const showsMarket = (view: PriceView, extent: { lo: number; hi: number }, reach: number) =>
+  view.center + view.band / 2 > extent.lo - reach && view.center - view.band / 2 < extent.hi + reach;
+
+/** Moving back in time stops while this share of the picture still has recorded data; what lies before it is only empty. */
+export const KEEP_RECORDED = .25;
+export const earliestEnd = (oldest: number, windowMs: number, now: number) => Math.min(now, oldest + windowMs * KEEP_RECORDED);

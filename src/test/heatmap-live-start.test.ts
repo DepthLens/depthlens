@@ -16,19 +16,19 @@ const chart = (b = new HeatmapBuffer(PRICE, BUCKET)) => {
   const grid = new SlotGrid(); let scale: BookScale | null = null;
   return { b, draw(now: number) {
     const cols = grid.build(b.columns, Math.floor(now / STEP), SLOTS, STEP, BUCKET);
-    if (scaleDue(scale, now)) scale = bookScale(scale, cols, ROWS_ON_SCREEN, top, 1, 5, 99.5, now);
+    if (scaleDue(scale, now)) scale = bookScale(scale, cols, ROWS_ON_SCREEN, top, 1, 5, 97, now);
     return { cols, scale };
   } };
 };
 const redShare = (col: Column, s: BookScale) => {
   const px = new Uint8ClampedArray(ROWS_ON_SCREEN * 4); let red = 0;
-  fillColumn(px, 1, 0, col, ROWS_ON_SCREEN, top, 1, s.lo, s.hi, s.tone, 0, true);
+  fillColumn(px, 1, 0, col, ROWS_ON_SCREEN, top, 1, s.lo, s.hi, 3, 0, true);
   for (let r = 0; r < ROWS_ON_SCREEN; r++) if (px[r * 4]! > 200 && px[r * 4 + 1]! < 80) red++;
   return red / ROWS_ON_SCREEN;
 };
 const calm = (d: { cols: Column[]; scale: BookScale | null }) => {
   expect(d.scale).not.toBeNull();
-  expect(d.scale!.lo).toBeGreaterThan(8000); expect(d.scale!.hi).toBeGreaterThan(200000); expect(d.scale!.hi).toBeLessThan(320000);
+  expect(d.scale!.lo).toBeGreaterThan(8000); expect(d.scale!.hi).toBeGreaterThan(80000); expect(d.scale!.hi).toBeLessThan(320000);
   const last = d.cols.filter(c => !c.empty && !c.priceOnly && !c.gap).at(-1)!, share = redShare(last, d.scale!);
   expect(share).toBeGreaterThan(0); expect(share).toBeLessThan(.12);
 };
@@ -71,7 +71,7 @@ describe('first seconds of the live heatmap', () => {
     expect(second.hi / first.hi).toBeCloseTo(50, 0);
   });
   it('looks again every second while the book is new, then every five', () => {
-    const s = { lo: 1, hi: 2, tone: 1, at: T0, books: 1 };
+    const s = { lo: 1, hi: 2, lift: 1, at: T0, books: 1 };
     expect(scaleDue(null, T0)).toBe(true);
     expect(scaleDue(s, T0 + SCALE_EARLY_MS - 1)).toBe(false); expect(scaleDue(s, T0 + SCALE_EARLY_MS)).toBe(true);
     expect(scaleDue({ ...s, books: 100 }, T0 + SCALE_EARLY_MS)).toBe(false); expect(scaleDue({ ...s, books: 100 }, T0 + SCALE_EVERY_MS)).toBe(true);
@@ -79,7 +79,7 @@ describe('first seconds of the live heatmap', () => {
   it('rows of nearly one size sit in the calm middle, never all red', () => {
     const b = new HeatmapBuffer(PRICE, BUCKET), even = (from: number, to: number) => { const m = new Map<number, number>(); for (let k = Math.round(from / BUCKET); k < Math.round(to / BUCKET); k++) { const p = (k + .5) * BUCKET; m.set(p, 10000 / p); } return m; };
     b.sample(T0, even(PRICE - 9, PRICE), even(PRICE, PRICE + 9), PRICE);
-    const s = bookScale(null, b.columns, ROWS_ON_SCREEN, top, 1, 5, 99.5, T0)!;
+    const s = bookScale(null, b.columns, ROWS_ON_SCREEN, top, 1, 5, 97, T0)!;
     expect(redShare(b.columns[0]!, s)).toBe(0);
   });
   it('always reads the newest column and stays bounded on a long book', () => {

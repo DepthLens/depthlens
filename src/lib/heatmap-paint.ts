@@ -1,9 +1,9 @@
 // Canvas pieces of the heatmap that have a fixed look: ground colours, shaded trade spheres and candles.
 // Browser-only at call time (a sphere picture is made once per colour), no React and no sockets.
 
-/** One ground (the black the colour scale starts from) for chart, axis and side columns, with its text and lines. */
+/** One ground (the near black the colour scale starts from) for chart, axis and side columns, with its text and lines. */
 export const HEAT_LOOK = {
-  ground: 'rgb(10,11,13)', fade: 'rgba(10,11,13,0)', text: 'rgb(214,221,224)', line: 'rgba(170,176,186,.26)', grid: 'rgba(205,213,217,.5)',
+  ground: 'rgb(22,30,33)', fade: 'rgba(22,30,33,0)', text: 'rgb(214,221,224)', line: 'rgba(170,176,186,.26)', grid: 'rgba(205,213,217,.5)',
   up: 'rgb(46,204,113)', down: 'rgb(231,76,60)',
 } as const;
 
@@ -34,6 +34,13 @@ function ball(side: 'buy' | 'sell'): HTMLCanvasElement {
 export function drawSphere(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, buy: boolean) {
   const img = ball(buy ? 'buy' : 'sell'), half = r * (BALL + 2) / BALL;
   ctx.save(); ctx.globalAlpha *= .86; ctx.imageSmoothingEnabled = true; ctx.drawImage(img, x - half, y - half, half * 2, half * 2); ctx.restore();
+}
+
+/** Quiet diagonal stripes over a stretch that has no order book, clearly different from an empty (dark) price. */
+export function drawNoData(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
+  ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); ctx.strokeStyle = 'rgba(214,221,224,.1)'; ctx.lineWidth = 1; ctx.beginPath();
+  const gap = 12; for (let k = Math.floor((x - h) / gap) * gap; k < x + w; k += gap) { ctx.moveTo(k, y + h); ctx.lineTo(k + h, y); }
+  ctx.stroke(); ctx.restore();
 }
 
 /** Pixel sizes of a candle that covers `wide` px of time. */

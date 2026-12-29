@@ -17,7 +17,7 @@ import { HEAT_CANDLE_SECS, candleLabel } from '@/lib/heatmap-candles';
 import { WALL_FADES, WALL_INFO, WALL_MIN_TIMES, WALL_PERCENTILES, wallAge } from '@/lib/heatmap-walls';
 
 // Swatches use the heatmap's own colours: smallest size on the left, largest on the right.
-const SCALE_CSS = `linear-gradient(90deg, ${Array.from({ length: 21 }, (_, i) => `rgb(${heatColor(i / 20).join(',')})`).join(', ')})`;
+const scaleCss = (contrast: number) => `linear-gradient(90deg, ${Array.from({ length: 41 }, (_, i) => `rgb(${heatColor(i / 40, contrast).join(',')})`).join(', ')})`;
 
 export type EditSection = { id: string; name: string; body: ReactNode; reset: () => void };
 
@@ -53,7 +53,7 @@ export function HeatmapEditSection({ mobile }: { mobile: boolean }) {
     <p data-testid="history-kept" className="text-t-muted">{h.retentionText}{h.recordedNote && ' · Live history only'}</p>
     {h.historyText && <p className="text-t-muted tabular-nums">{h.historyText}</p>}
     <div className={head}>Colours</div>
-    <div role="img" aria-label="Colour scale: black for the smallest orders, then white, yellow and orange, red for the largest" className="h-3 rounded-sm ring-1 ring-t-border" style={{ background: SCALE_CSS }} />
+    <div role="img" aria-label="Colour scale: black for the smallest orders, then blue, white, yellow and orange, red for the largest" className="h-3 rounded-sm ring-1 ring-t-border" style={{ background: scaleCss(h.intensity) }} />
     <p className="flex justify-between text-t-muted"><span>Smallest order</span><span>Largest order</span></p>
     <label className={row}><span>Contrast <span className="tabular-nums text-t-text">{h.intensity.toFixed(1)}</span></span><input type="range" min={0.2} max={3} step={0.1} value={h.intensity} onChange={e => h.setIntensity(Number(e.target.value))} aria-label="Contrast" className="w-36 accent-current" /></label>
     <label className={row}><span>Hide smallest <span className="tabular-nums text-t-text">{h.pro.lowCut}%</span></span><input type="range" min={0} max={50} step={1} value={h.pro.lowCut} onChange={e => h.updatePro({ lowCut: Number(e.target.value) })} aria-label="Lower cut-off" className="w-36 accent-current" /></label>

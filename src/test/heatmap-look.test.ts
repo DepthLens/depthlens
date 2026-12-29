@@ -3,7 +3,7 @@ import { HeatmapBuffer, type Column, type HistoryBar } from '@/lib/heatmap-data'
 import { SlotGrid, fitPriceView, priceExtent, rowGrouping, slotSeconds, steadyPriceView } from '@/lib/heatmap-grid';
 import { heatCandleSeconds, heatCandles } from '@/lib/heatmap-candles';
 import { SPHERE_MAX_R, SPHERE_MIN_R, gatherSpheres, joinSpheres, sphereRadius, sphereReference } from '@/lib/heatmap-bubbles';
-import { balancedContrast, volumeBars } from '@/lib/heatmap-pro';
+import { bookScale, heatPos, volumeBars } from '@/lib/heatmap-pro';
 import { barPrice, binanceBar, bybitBar } from '@/lib/heatmap-store';
 import { heatRowSize } from '@/lib/tool-layout';
 import { candleSizes, clockStep } from '@/lib/heatmap-paint';
@@ -102,7 +102,10 @@ describe('trade spheres', () => {
 });
 
 describe('colour balance', () => {
-  it('keeps most of the chart in the calm blues, whatever the pair', () => {
-    for (const k of [1, 1000]) { const v = Array.from({ length: 500 }, (_, i) => k * (1 + i / 50)); const c = balancedContrast(v, v[25]!, v[494]!, 1); expect(c).toBeGreaterThan(.1); expect(c).toBeLessThan(5); }
+  const T1 = T0 + 1000, col = (sizes: number[]): Column => ({ time: T1, origin: 0, data: Float32Array.from(sizes), trades: new Map(), price: 100, gap: false });
+  const shares = (sizes: number[]) => { const s = bookScale(null, [col(sizes)], sizes.length, sizes.length - 1, 1, 5, 97, T1)!; return (from: number) => sizes.filter(v => heatPos(v, s.lo, s.hi) >= from).length / sizes.length; };
+  it('keeps most of the chart black and blue and only the few largest orders red, whatever the pair', () => {
+    for (const k of [1, 1000]) { const at = shares(Array.from({ length: 500 }, (_, i) => k * (i % 25 === 0 ? 60 : 2 + i * 7 % 10))); expect(at(.55)).toBeLessThan(.06); expect(at(.92)).toBeGreaterThan(.01); expect(at(.92)).toBeLessThan(.06); }
   });
+  it('a book of nearly equal orders has no red at all', () => { expect(shares(Array.from({ length: 300 }, (_, i) => 100 + i % 7))(.6)).toBe(0); });
 });

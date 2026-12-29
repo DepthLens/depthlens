@@ -12,10 +12,10 @@ export type ProSettings = {
   pulled: boolean; iceberg: boolean; absorption: boolean; bubbleText: number; bubbleScale: number;
 };
 /** Raised when the heatmap's standard look changes, so a browser that saved the older look gets the new one once. */
-export const HEATMAP_LOOK = 2;
+export const HEATMAP_LOOK = 3;
 export const DEFAULT_PRO: ProSettings = {
   look: HEATMAP_LOOK, contrast: 1, soft: true, candles: true, candleSec: 0,
-  lowCut: 5, highCut: 99.5, minRow: 0, restSec: 0, autoFit: true,
+  lowCut: 5, highCut: 97, minRow: 0, restSec: 0, autoFit: true,
   ladder: true, svp: true, tape: false, tapeMin: 0, tapeBig: 100000,
   volume: true, cvd: false, imbalance: false, panelH: 150, cvdSession: true, imbPct: 0.1,
   pulled: false, iceberg: false, absorption: false, bubbleText: 250000, bubbleScale: 1,
@@ -25,7 +25,7 @@ export const BUBBLE_SCALE = { min: .5, max: 2, step: .1 } as const;
 const LOOK_KEYS = ['contrast', 'soft', 'candles', 'candleSec', 'lowCut', 'highCut', 'autoFit', 'ladder', 'svp', 'volume', 'cvd', 'imbalance', 'pulled', 'iceberg', 'absorption'] as const;
 export const HEATMAP_PRO_KEY = 'depthlens.heatmap.pro';
 export const IMB_PCTS = [0.05, 0.1, 0.25, 0.5] as const;
-export const DEPTH_NOTE = 'Depth is limited to what the exchange provides (about 1000 price levels on Binance). Markers show order-book behaviour; they are context, not signals.';
+export const DEPTH_NOTE = 'Depth is limited to what the exchange provides (about 1000 price levels). Markers show order-book behaviour; they are context, not signals.';
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
 export function restoreProSettings(raw: string | null): ProSettings {
@@ -54,58 +54,54 @@ export function scaleRange(values: number[], lowCut: number, highCut: number): {
   const lo = percentile(values, Math.max(0.0001, lowCut)), hi = Math.max(lo * 1.0001 + 1e-9, percentile(values, highCut));
   return { lo, hi };
 }
-// 0..1 colour position; contrast > 1 brightens mid sizes, < 1 darkens them.
-export const HEAT_GAMMA = 2.4;
+// 0..1 colour position on a logarithmic scale: the login page's drawing only.
+const LOG_GAMMA = 2.4;
 export function scalePos(value: number, lo: number, hi: number, contrast: number): number {
   if (!(value > 0)) return 0;
   const t = clamp((Math.log1p(value) - Math.log1p(lo)) / Math.max(1e-9, Math.log1p(hi) - Math.log1p(lo)), 0, 1);
-  // Gamma > 1 keeps ordinary depth dark; only the heavy tail (walls) reaches yellow, orange and red.
-  return Math.pow(t, HEAT_GAMMA / clamp(contrast, 0.2, 3));
+  return Math.pow(t, LOG_GAMMA / clamp(contrast, 0.2, 3));
 }
-
-// The usual resting size sits in the calm part of the scale whatever the pair's sizes are: the gamma is picked so the
-// median visible row lands on MID_TONE. Returned as the contrast to hand to scalePos, with the trader's own on top.
-export const MID_TONE = .24;
-export function balancedContrast(values: number[], lo: number, hi: number, contrast: number): number {
-  const span = Math.log1p(hi) - Math.log1p(lo);
-  if (!values.length || !(span > 0)) return contrast;
-  const t = (Math.log1p(percentile(values, 50)) - Math.log1p(lo)) / span;
-  if (!(t > .02) || !(t < .98)) return contrast;
-  return clamp(clamp(HEAT_GAMMA * Math.log(t) / Math.log(MID_TONE), .5, 3) * contrast, .2, 3);
-}
+/** 0..1 colour position on the heatmap: in step with the size itself, so an order half as large as the largest sits half way
+ * and ordinary depth stays dark. (A logarithmic scale lifts every ordinary row towards yellow and hides where the large ones are.) */
+export const heatPos = (value: number, lo: number, hi: number): number => value > lo ? Math.min(1, (value - lo) / Math.max(1e-9, hi - lo)) : 0;
 
 // The colour range is read from the order book on screen, so there is none until a book has arrived: the hour of price
 // history before it has no order sizes, and a range set from nothing (0 to 1 USDT) would paint every real order as the largest.
-export type BookScale = { lo: number; hi: number; tone: number; at: number; books: number };
+export type BookScale = { lo: number; hi: number; /** How much stronger recorded rows are drawn, see recordedLift. */ lift: number; at: number; books: number };
+/** The largest rows start at this many times the usual one, so a book of nearly equal rows stays blue. */
+export const USUAL_TO_LARGEST = 3;
 export const SCALE_EVERY_MS = 5000, SCALE_EARLY_MS = 1000, SCALE_EARLY_BOOKS = 12, SCALE_SAMPLES = 48;
 const hasBook = (c: Column) => !c.gap && !c.priceOnly && !c.empty && c.data.length > 0;
 /** Resting sizes on screen, from at most SCALE_SAMPLES columns evenly spread back from the newest one. */
-export function bookSizes(cols: readonly Column[], rows: number, topIdx: number, g: number): { values: number[]; books: number } {
-  const book = cols.filter(hasBook), values: number[] = [], every = Math.max(1, Math.floor(book.length / SCALE_SAMPLES));
+export function bookSizes(cols: readonly Column[], rows: number, topIdx: number, g: number): { values: number[]; books: number; recorded: number[] } {
+  const book = cols.filter(hasBook), values: number[] = [], recorded: number[] = [], every = Math.max(1, Math.floor(book.length / SCALE_SAMPLES));
   // Few columns are read in full; with many, every second row of each (odd and even in turn) is plenty.
   const skip = book.length < 8 ? 1 : 2;
   for (let i = book.length - 1, n = 0; i >= 0; i -= every, n++) {
-    const { data, origin } = book[i]!;
+    const { data, origin, rowStep } = book[i]!;
     for (let r = skip > 1 ? n % 2 : 0; r < rows; r += skip) {
       let sum = 0; const from = topIdx - r * g - origin;
       for (let k = 0; k < g; k++) sum += data[from - k] ?? 0;
-      if (sum > 0) values.push(sum);
+      if (sum > 0) (rowStep ? recorded : values).push(sum);
     }
   }
-  return { values, books: book.length };
+  return { values, books: book.length, recorded };
 }
 /** Is it time to read the sizes again? At once while there is no range, every second while the book is new, then every five. */
 export const scaleDue = (scale: BookScale | null, now: number) => !scale || now - scale.at >= (scale.books < SCALE_EARLY_BOOKS ? SCALE_EARLY_MS : SCALE_EVERY_MS);
 /** The colour range for the book on screen. With no sizes in view the last range stays; null until the first book. */
 export function bookScale(last: BookScale | null, cols: readonly Column[], rows: number, topIdx: number, g: number, lowCut: number, highCut: number, now: number): BookScale | null {
-  const { values, books } = bookSizes(cols, rows, topIdx, g);
+  const { values: fine, books, recorded } = bookSizes(cols, rows, topIdx, g), values = fine.length ? fine : recorded;
   if (!values.length) return last && { ...last, at: now, books };
-  let { lo, hi } = scaleRange(values, lowCut, highCut);
-  // Rows of nearly one size have no largest order: they sit in the calm middle, not at red.
-  const usual = percentile(values, 50);
-  if (hi < usual * 2) { lo = Math.min(lo, usual / 2); hi = usual * 2; }
-  return { lo, hi, tone: balancedContrast(values, lo, hi, 1), at: now, books };
+  const { lo, hi } = scaleRange(values, lowCut, highCut);
+  // Rows of nearly one size have no largest order: they sit in the calm part, not at red.
+  const top = (v: number[], high: number) => Math.max(high, percentile(v, 50) * USUAL_TO_LARGEST);
+  const lift = fine.length && recorded.length ? top(fine, hi) / top(recorded, scaleRange(recorded, lowCut, highCut).hi) : 1;
+  return { lo, hi: top(values, hi), lift, at: now, books };
 }
+/** A recorded book was saved in rows taller than the ones on screen, so each order is spread thin over several of them and
+ * looks smaller than it was. Its colours are read against its own largest rows, but never above the saved row's real total. */
+export const recordedLift = (lift: number, rowStep: number | undefined, row: number) => rowStep && row > 0 ? clamp(lift, 1, Math.max(1, rowStep / row)) : 1;
 
 export type VolumeBar = { start: number; first: number; last: number; buy: number; sell: number; total: number };
 /** Traded volume per candle time on the heatmap's own columns; minutes from before the page opened use the exchange's own totals. */

@@ -3,7 +3,7 @@
 // small lookback margin are built, decoded and painted, so long windows never allocate off-screen columns.
 import { colorFor, heatColor, type Column } from './heatmap-data';
 import type { RecordedSnapshot } from './heatmap-recorded';
-import { scalePos } from './heatmap-pro';
+import { heatPos, recordedLift } from './heatmap-pro';
 import { heatColumnWidth } from './tool-layout';
 
 export const VIEW_MARGIN_SLOTS = 300; // lookback for walls/markers/flows just left of the screen
@@ -23,59 +23,47 @@ export function viewSlots(width: number, logicalN: number, margin = VIEW_MARGIN_
 // Precomputed scale (4096 steps) so painting never allocates per cell; within one colour level of heatColor.
 const LUT_SIZE = 4096;
 type Scale = (t: number) => [number, number, number];
-const luts = new Map<Scale, Uint8Array>();
 function lutOf(scale: Scale): Uint8Array {
-  const known = luts.get(scale);
-  if (known) return known;
   const out = new Uint8Array(LUT_SIZE * 3);
   for (let i = 0; i < LUT_SIZE; i++) { const [r, g, b] = scale(i / (LUT_SIZE - 1)); out[i * 3] = r; out[i * 3 + 1] = g; out[i * 3 + 2] = b; }
-  luts.set(scale, out);
   return out;
 }
-export const heatLut = () => lutOf(heatColor);
-/** The login page's scale. */
-export const colorLut = () => lutOf(colorFor);
-
-// Write one column's pixels into an RGBA buffer `width` pixels wide at column x (same rules as before:
-// grouped rows from the top bucket down, price-only transparent, gaps dim, tiny sizes transparent).
-export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col: Column, rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, least = 0, soft = false) {
-  if (soft) return fillSoftColumn(px, width, x, col, rows, topIdx, g, lo, hi, contrast, least);
-  const table = heatLut(), data = col.data, n = data.length;
-  for (let r = 0; r < rows; r++) {
-    let value = 0;
-    const rowTop = topIdx - r * g;
-    for (let k = 0; k < g; k++) { const i = rowTop - k - col.origin; if (i >= 0 && i < n) value += data[i] ?? 0; }
-    const li = Math.round(scalePos(value, lo, hi, contrast) * (LUT_SIZE - 1)) * 3, o = (r * width + x) * 4;
-    px[o] = table[li] ?? 0; px[o + 1] = table[li + 1] ?? 0; px[o + 2] = table[li + 2] ?? 0;
-    px[o + 3] = col.priceOnly ? 0 : col.gap ? 70 : value > lo * .25 && value >= least ? 255 : 0;
-  }
+let heat: { contrast: number; table: Uint8Array } | null = null, front: Uint8Array | null = null;
+/** The heatmap's scale at a contrast (one table is kept, for the contrast in use). */
+export function heatLut(contrast = 1): Uint8Array {
+  const at = Math.round(contrast * 100) / 100;
+  if (heat?.contrast !== at) heat = { contrast: at, table: lutOf(t => heatColor(t, at)) };
+  return heat.table;
 }
+/** The login page's scale. */
+export const colorLut = () => front ??= lutOf(colorFor);
 
-// Soft rows: a large size also tints the rows beside it, so a wall reads as one block with softer edges. Only the
+// Soft rows: a large size also tints the rows beside it, so a line glows instead of ending in a hard edge. Only the
 // picture is softened: a row never looks smaller than it is, and hover, walls and the book keep the exact sizes.
-// A thin row between two large ones takes nearly their colour, so a wall is a block and not a set of stripes.
-export const SOFT_NEAR = .8, SOFT_FAR = .5, SOFT_BETWEEN = .96;
+export const SOFT_NEAR = .7, SOFT_FAR = .36, SOFT_BETWEEN = .9;
 let tones = new Float32Array(0);
-function fillSoftColumn(px: Uint8ClampedArray, width: number, x: number, col: Column, rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, least: number) {
-  const table = heatLut(), data = col.data, n = data.length;
+// Write one column's pixels into an RGBA buffer `width` pixels wide at column x: grouped rows from the top bucket down,
+// price-only transparent, gaps dim, tiny sizes transparent. `lift` strengthens recorded rows (see recordedLift).
+export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col: Column, rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, least = 0, soft = false, lift = 1) {
+  const table = heatLut(contrast), data = col.data, n = data.length;
   if (tones.length < rows + 4) tones = new Float32Array(rows + 4);
   for (let r = -2; r < rows + 2; r++) {
     let value = 0; const rowTop = topIdx - r * g;
     for (let k = 0; k < g; k++) { const i = rowTop - k - col.origin; if (i >= 0 && i < n) value += data[i] ?? 0; }
-    tones[r + 2] = value > 0 && value >= least ? scalePos(value, lo, hi, contrast) : 0;
+    tones[r + 2] = value > 0 && value >= least ? heatPos(value * lift, lo, hi) : 0;
   }
   const alpha = col.priceOnly ? 0 : col.gap ? 70 : 255;
   for (let r = 0; r < rows; r++) {
-    const i = r + 2, near = Math.max(tones[i - 1]!, tones[i + 1]!) * SOFT_NEAR, far = Math.max(tones[i - 2]!, tones[i + 2]!) * SOFT_FAR;
-    const between = Math.min(tones[i - 1]!, tones[i + 1]!) * SOFT_BETWEEN;
-    const t = Math.max(tones[i]!, near, far, between), li = Math.round(t * (LUT_SIZE - 1)) * 3, o = (r * width + x) * 4;
-    px[o] = table[li] ?? 0; px[o + 1] = table[li + 1] ?? 0; px[o + 2] = table[li + 2] ?? 0; px[o + 3] = t > 0 ? alpha : 0;
+    const own = tones[r + 2]!, up = tones[r + 1]!, down = tones[r + 3]!;
+    const t = soft ? Math.max(own, Math.max(up, down) * SOFT_NEAR, Math.max(tones[r]!, tones[r + 4]!) * SOFT_FAR, Math.min(up, down) * SOFT_BETWEEN) : own;
+    const li = Math.round(t * (LUT_SIZE - 1)) * 3, o = (r * width + x) * 4;
+    px[o] = table[li]!; px[o + 1] = table[li + 1]!; px[o + 2] = table[li + 2]!; px[o + 3] = t > 0 ? alpha : 0;
   }
 }
 
 type Ctx2D = Pick<CanvasRenderingContext2D, 'createImageData' | 'putImageData'>;
 // Paint many slots with one ImageData per contiguous run of slots (one blit per run, not per column).
-export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, least = 0, soft = false): number {
+export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, least = 0, soft = false, recorded = { lift: 1, row: 0 }): number {
   if (!todo.length || rows <= 0) return 0;
   todo.sort((a, b) => a.slot - b.slot);
   let runs = 0;
@@ -83,7 +71,7 @@ export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], ro
     let j = i + 1;
     while (j < todo.length && todo[j]!.slot === todo[j - 1]!.slot + 1) j++;
     const width = j - i, img = ctx.createImageData(width, rows);
-    for (let k = i; k < j; k++) fillColumn(img.data, width, k - i, todo[k]!.col, rows, topIdx, g, lo, hi, contrast, least, soft);
+    for (let k = i; k < j; k++) fillColumn(img.data, width, k - i, todo[k]!.col, rows, topIdx, g, lo, hi, contrast, least, soft, recordedLift(recorded.lift, todo[k]!.col.rowStep, recorded.row));
     ctx.putImageData(img, todo[i]!.slot, 0);
     runs++; i = j;
   }
@@ -93,6 +81,13 @@ export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], ro
 // Keep at most `max` bubbles (largest first) so zoomed-out views stay light; returns the input when small.
 export function capBubbles<T extends { radius: number }>(list: T[], max = MAX_BUBBLES): T[] {
   return list.length <= max ? list : [...list].sort((a, b) => b.radius - a.radius).slice(0, max);
+}
+
+/** Stretches of slots without an order book, as slot numbers [from, to). A stretch of one or two is a missed beat, not a hole. */
+export function bookGaps(cols: readonly Column[], least = 3): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = [], none = (c: Column) => c.empty || c.gap || c.priceOnly || !c.data.length;
+  for (let i = 0; i < cols.length;) { if (!none(cols[i]!)) { i++; continue; } const from = i; while (i < cols.length && none(cols[i]!)) i++; if (i - from >= least) out.push({ from, to: i }); }
+  return out;
 }
 
 // Lazily decodes recorded rows into columns only for the requested time range, a few hundred rows per

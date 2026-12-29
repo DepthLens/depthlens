@@ -1,39 +1,43 @@
 import { describe, expect, it } from 'vitest';
-import { scalePos } from '@/lib/heatmap-pro';
+import { heatPos, recordedLift } from '@/lib/heatmap-pro';
 import { HEAT_LOOK } from '@/lib/heatmap-paint';
 import { colorFor, heatColor } from '@/lib/heatmap-data';
 
 const lo = 10_000, hi = 5_000_000;
-describe('heatmap colour scale', () => {
-  it('keeps ordinary depth (200k USDT) dark and without a tint', () => {
-    const c = heatColor(scalePos(200_000, lo, hi, 1));
-    expect(scalePos(200_000, lo, hi, 1)).toBeLessThan(0.3);
-    expect(Math.max(...c)).toBeLessThan(60); expect(Math.max(...c) - Math.min(...c)).toBeLessThan(8);
+describe('where a resting size sits on the scale', () => {
+  it('follows the size itself, so ordinary depth (200k USDT beside 5M) stays near black', () => {
+    expect(heatPos(200_000, lo, hi)).toBeLessThan(.05);
+    expect(heatPos((lo + hi) / 2, lo, hi)).toBeCloseTo(.5);
+    expect(Math.max(...heatColor(heatPos(200_000, lo, hi)))).toBeLessThan(60);
   });
-  it('lets the largest wall reach the brightest colour', () => {
-    expect(scalePos(hi, lo, hi, 1)).toBe(1);
-    expect(scalePos(hi, lo, hi, 1)).toBeGreaterThan(scalePos(1_500_000, lo, hi, 1));
+  it('ends at the largest order and starts at the smallest', () => {
+    expect([0, lo, hi, hi * 4].map(v => heatPos(v, lo, hi))).toEqual([0, 0, 1, 1]);
   });
-  it('contrast slider brightens and darkens smoothly', () => {
-    const v = 800_000;
-    expect(scalePos(v, lo, hi, 2)).toBeGreaterThan(scalePos(v, lo, hi, 1));
-    expect(scalePos(v, lo, hi, 0.5)).toBeLessThan(scalePos(v, lo, hi, 1));
+  it('a recorded row is lifted to what its order was, never above the total it was saved with', () => {
+    expect(recordedLift(3, undefined, .1)).toBe(1); // live rows are never lifted
+    expect(recordedLift(3, .5, .1)).toBe(3); expect(recordedLift(9, .5, .1)).toBeCloseTo(5);
+    expect(recordedLift(.4, .5, .1)).toBe(1); expect(recordedLift(3, .5, 1)).toBe(1);
   });
-  it('empty levels stay at zero', () => { expect(scalePos(0, lo, hi, 1)).toBe(0); });
 });
 
 describe('the one heatmap colour scale', () => {
-  const steps = Array.from({ length: 201 }, (_, i) => heatColor(i / 200));
-  it('runs black → soft white → yellow → orange → red', () => {
-    expect(Math.max(...heatColor(0))).toBeLessThan(20);
-    const white = heatColor(.6); expect(Math.min(...white)).toBeGreaterThan(150); expect(Math.max(...white)).toBeLessThan(200);
-    const [r2, g2, b2] = heatColor(.7); expect(Math.min(r2, g2)).toBeGreaterThan(160); expect(b2).toBeLessThan(60);
-    const [r3, g3, b3] = heatColor(.83); expect(r3).toBeGreaterThan(g3 * 1.8); expect(g3).toBeGreaterThan(80); expect(b3).toBeLessThan(40);
-    const [r4, g4, b4] = heatColor(1); expect(r4).toBeGreaterThan(210); expect(Math.max(g4, b4)).toBeLessThan(40);
+  // The colour a trader would call each step of the scale, at every contrast.
+  const name = ([r, g, b]: number[]) => {
+    const max = Math.max(r!, g!, b!), min = Math.min(r!, g!, b!);
+    if (max < 60) return 'black'; if (max - min < 45) return 'white';
+    if (b === max) return 'blue'; return g! > r! * .85 ? 'yellow' : g! > r! * .4 ? 'orange' : 'red';
+  };
+  it('runs black → blue → white → yellow → orange → red, calm and at full contrast', () => {
+    for (const contrast of [1, 2, 3]) expect([0, .4, .6, .72, .86, 1].map(t => name(heatColor(t, contrast)))).toEqual(['black', 'blue', 'white', 'yellow', 'orange', 'red']);
   });
-  it('has no blue or teal anywhere', () => { for (const [r, , b] of steps) expect(b - r).toBeLessThanOrEqual(5); });
+  it('contrast makes the colours stronger and never moves a size to another colour', () => {
+    const spread = (t: number, c: number) => { const v = heatColor(t, c); return Math.max(...v) - Math.min(...v); };
+    for (const t of [.3, .46, .72, .79, .86, 1]) expect(spread(t, 3)).toBeGreaterThan(spread(t, 1));
+    for (const contrast of [1, 2, 3]) expect(heatColor(0, contrast)).toEqual(heatColor(0));
+    expect(spread(1, .3)).toBeLessThan(spread(1, 1)); expect(name(heatColor(1, .3))).toBe('red');
+  });
   it('starts from the ground colour, so an empty row and the chart look the same', () => {
     expect(HEAT_LOOK.ground).toBe(`rgb(${heatColor(0).join(',')})`);
   });
-  it('leaves the scale of the login and front page drawings as it was', () => { expect(colorFor(1)).toEqual([255, 255, 245]); });
+  it('leaves the scale of the login page drawing as it was', () => { expect(colorFor(1)).toEqual([255, 255, 245]); });
 });

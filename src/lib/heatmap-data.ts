@@ -3,7 +3,7 @@ export type TradeSide = 'Buy' | 'Sell';
 export type HeatTrade = { buy: number; sell: number; count?: number; price?: number; buyCoin?: number; sellCoin?: number };
 /** One finished exchange candle (1 minute). Seconds before the page opened share it, so their candles have the real open, high, low and close. */
 export type HistoryBar = { start: number; open: number; high: number; low: number; close: number; volume: number; buy: number | null };
-export type Column = { time: number; origin: number; data: Float32Array; trades: Map<number, HeatTrade>; price: number; gap: boolean; priceOnly?: boolean; empty?: boolean; pricePath?: number[]; recorded?: boolean; bar?: HistoryBar; /** Trades of two exchanges: only `price` and `pricePath` say where the price was. */ mixed?: boolean };
+export type Column = { time: number; origin: number; data: Float32Array; trades: Map<number, HeatTrade>; price: number; gap: boolean; priceOnly?: boolean; empty?: boolean; pricePath?: number[]; recorded?: boolean; /** Height (price) of the rows a recorded book was saved in, when they are taller than a bucket. */ rowStep?: number; bar?: HistoryBar; /** Trades of two exchanges: only `price` and `pricePath` say where the price was. */ mixed?: boolean };
 export const COLUMN_MS = 1000;
 export const MAX_COLUMNS = 3600; // 60 minutes of one-second columns
 export const ROWS = 1024; // buckets per column, centered on the price at sample time
@@ -25,20 +25,18 @@ export function percentile(values: number[], p: number): number {
 }
 
 type Stops = readonly (readonly [number, readonly [number, number, number]])[];
-// The heatmap's one colour scale, from the smallest resting size (0) to the largest (1): black (empty or tiny) → grey →
-// soft white → yellow → orange → red. The white stays calmer than the red, so a wall is what the eye finds first.
-const HEAT_STOPS: Stops = [
-  [0, [10, 11, 13]],
-  [0.1, [15, 16, 18]],
-  [0.25, [31, 32, 35]],
-  [0.45, [82, 83, 86]],
-  [0.6, [172, 172, 168]],
-  [0.65, [184, 178, 132]],
-  [0.7, [200, 174, 34]],
-  [0.76, [214, 146, 22]],
-  [0.83, [224, 100, 18]],
-  [0.9, [228, 50, 22]],
-  [1, [226, 16, 24]],
+// The heatmap's one colour scale, from the smallest resting size (0) to the largest (1): near black → blue → white →
+// yellow → orange → red. Contrast never moves a size to another colour: it only takes the same scale from calm to vivid,
+// so the ground stays dark and small orders stay blue however high it is set.
+const HEAT_CALM: Stops = [
+  [0, [22, 30, 33]], [.05, [22, 38, 45]], [.16, [22, 53, 70]], [.3, [22, 75, 104]], [.46, [22, 97, 136]],
+  [.52, [62, 118, 143]], [.6, [147, 152, 155]], [.66, [153, 157, 118]], [.72, [160, 163, 36]], [.79, [162, 134, 33]],
+  [.86, [162, 92, 33]], [.92, [162, 60, 33]], [1, [162, 30, 33]],
+];
+const HEAT_VIVID: Stops = [
+  [0, [22, 30, 33]], [.05, [18, 46, 58]], [.16, [13, 72, 98]], [.3, [6, 106, 152]], [.46, [0, 139, 202]],
+  [.52, [84, 174, 215]], [.6, [212, 227, 232]], [.66, [242, 243, 170]], [.72, [252, 246, 24]], [.79, [255, 186, 0]],
+  [.86, [255, 110, 0]], [.92, [255, 56, 0]], [1, [232, 12, 0]],
 ];
 // Near-black navy → blue → cyan → yellow → orange → near-white: the login page's drawing, not the terminal or the front page.
 const FRONT_STOPS: Stops = [
@@ -64,8 +62,13 @@ function mix(stops: Stops, t: number): [number, number, number] {
   }
   return [...stops[stops.length - 1]![1]] as [number, number, number];
 }
-/** Colour of a resting size on the terminal's heatmap. */
-export const heatColor = (t: number) => mix(HEAT_STOPS, t);
+/** Colour of a resting size on the terminal's heatmap. Contrast 1 is the calm scale, 3 the vivid one; below 1 all colours sink towards the ground. */
+export function heatColor(t: number, contrast = 1): [number, number, number] {
+  const calm = mix(HEAT_CALM, t), up = Math.min(1, Math.max(0, (contrast - 1) / 2));
+  if (up > 0) { const vivid = mix(HEAT_VIVID, t); return calm.map((v, k) => Math.round(v + (vivid[k]! - v) * up)) as [number, number, number]; }
+  const ground = HEAT_CALM[0]![1], keep = Math.min(1, .3 + .7 * Math.max(0, contrast));
+  return keep < 1 ? calm.map((v, k) => Math.round(ground[k]! + (v - ground[k]!) * keep)) as [number, number, number] : calm;
+}
 /** Colour scale of the login page's drawing. */
 export const colorFor = (t: number) => mix(FRONT_STOPS, t);
 

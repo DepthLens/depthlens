@@ -1,8 +1,8 @@
-/* Landing (v13): a demo book painted by the terminal's own heatmap code. Colour scale, contrast rule, soft rows,
+/* Landing (v13): a demo book painted by the terminal's own heatmap code. Colour scale, size range, soft rows,
    spheres, candles and ground all come from src/lib/heatmap-*, so a change there shows on the front page too. */
 import type { Column } from "@/lib/heatmap-data";
 import { HEAT_LOOK, drawCandle, drawSphere } from "@/lib/heatmap-paint";
-import { DEFAULT_PRO, balancedContrast, scaleRange } from "@/lib/heatmap-pro";
+import { DEFAULT_PRO, bookScale } from "@/lib/heatmap-pro";
 import { paintSlots } from "@/lib/heatmap-view";
 import type { CanvasFactory, Ctx } from "./types";
 
@@ -29,23 +29,18 @@ export function paintField(
 ): Field {
   const rows = Math.ceil(R / g);
   const book: Column[] = [];
-  const sizes: number[] = [];
   for (let c = 0; c < cols; c++) {
     const data = new Float32Array(R);
     for (let r = 0; r < R; r++) data[R - 1 - r] = q[c * R + r]! * price;
     book.push({ time: c, origin: 0, data, trades: new Map(), price: 0, gap: false });
-    if (c % 7) continue;
-    for (let r = 0; r < rows; r++) {
-      const v = sizeAt(q, R, g, c, r) * price;
-      if (v > 0) sizes.push(v);
-    }
   }
-  const { lo, hi } = scaleRange(sizes, DEFAULT_PRO.lowCut, DEFAULT_PRO.highCut);
-  const contrast = balancedContrast(sizes, lo, hi, DEFAULT_PRO.contrast);
+  const scale = bookScale(null, book, rows, R - 1, g, DEFAULT_PRO.lowCut, DEFAULT_PRO.highCut, 0);
+  const lo = scale?.lo ?? 0;
+  const hi = scale?.hi ?? 1;
   const cv = make(width, rows);
   const ctx = cv.getContext("2d");
   const todo = Array.from({ length: width }, (_, slot) => ({ slot, col: book[slot % cols]! }));
-  if (ctx) paintSlots(ctx, todo, rows, R - 1, g, lo, hi, contrast, 0, DEFAULT_PRO.soft);
+  if (ctx) paintSlots(ctx, todo, rows, R - 1, g, lo, hi, DEFAULT_PRO.contrast, 0, DEFAULT_PRO.soft);
   return { cv, rows, lo, hi };
 }
 

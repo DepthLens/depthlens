@@ -233,7 +233,7 @@ export function PriceChart({ symbol, minutes, theme, priceFormat, bridge, mobile
     const mid=(range.to+range.from)/2;
     scale.setVisibleLogicalRange({from:mid-width/2,to:mid+width/2});
   };
-  const reset = () => { const chart=chartRef.current;if (!chart) return;chart.timeScale().applyOptions({barSpacing:8,rightOffset:8});chart.priceScale('right').applyOptions({autoScale:true});chart.timeScale().scrollToRealTime(); };
+  const reset = () => { const chart=chartRef.current;if (!chart) return;chart.timeScale().applyOptions({barSpacing:8,rightOffset:8});chart.panes().forEach((_,i)=>chart.priceScale('right',i).applyOptions({autoScale:true}));chart.timeScale().scrollToRealTime(); };
   const fitFootprint = () => { const chart = chartRef.current; if (!chart) return; chart.timeScale().applyOptions(footprintFit(mobile)); chart.timeScale().scrollToRealTime(); };
   const buttonClass = mobile ? 'size-10 text-t-text hover:bg-t-border' : 'text-t-text hover:bg-t-border';
   const legendItems = <>

@@ -236,7 +236,7 @@ export function PopoutChart({ symbol, minutes, source, theme, onStatus }: { symb
     const width = Math.max(10, Math.min(2000, (range.to - range.from) * factor)), mid = (range.to + range.from) / 2;
     scale.setVisibleLogicalRange({ from: mid - width / 2, to: mid + width / 2 });
   };
-  const reset = () => { const chart = chartRef.current?.chart; if (!chart) return; chart.timeScale().applyOptions({ barSpacing: 8, rightOffset: 8 }); chart.priceScale('right').applyOptions({ autoScale: true }); chart.timeScale().scrollToRealTime(); };
+  const reset = () => { const chart = chartRef.current?.chart; if (!chart) return; chart.timeScale().applyOptions({ barSpacing: 8, rightOffset: 8 }); chart.panes().forEach((_, i) => chart.priceScale('right', i).applyOptions({ autoScale: true })); chart.timeScale().scrollToRealTime(); };
   const btn = 'flex size-8 items-center justify-center rounded text-t-text hover:bg-t-border [&_svg]:size-4';
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" data-testid="popout-chart">

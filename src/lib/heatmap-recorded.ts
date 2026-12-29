@@ -57,7 +57,7 @@ export function snapshotToColumn(s: RecordedSnapshot, bucket: number, second?: n
   // With two exchanges' trades in one column, the highest and lowest price come from the price's own exchange.
   const mixed = s.source === 'both';
   if (mixed && second === undefined && s.high && s.low && Number.isFinite(price)) path = [path[0] ?? price, s.low, s.high, price];
-  return { time: Date.parse(s.ts) + (second ?? 0) * 1000, origin, data, trades, price, gap: false, recorded: true, ...(mixed ? { mixed } : {}), ...(n === 0 ? { priceOnly: true } : {}), ...(second === undefined && path.length ? { pricePath: path } : {}) };
+  return { time: Date.parse(s.ts) + (second ?? 0) * 1000, origin, data, trades, price, gap: false, recorded: true, ...(wide > 1.001 ? { rowStep: s.step } : {}), ...(mixed ? { mixed } : {}), ...(n === 0 ? { priceOnly: true } : {}), ...(second === undefined && path.length ? { pricePath: path } : {}) };
 }
 
 export function snapshotsToColumns(rows: readonly RecordedSnapshot[], bucket: number, every = 5, expandSeconds = true): Column[] {
@@ -210,17 +210,23 @@ export function loadRecordedPage(every: number, page: number, symbol: string, ex
   inflight.set(k, job);
   return job;
 }
-// ---- One view of one or two recordings. Two are joined by time; a page counts as loaded once both parts are there.
-export async function loadRecordedOf(exchanges: readonly TradeSource[], windowMin: number, before: number, symbol: string): Promise<RecordedSnapshot[]> {
-  const [a, b] = await Promise.all(exchanges.map(x => loadRecorded(windowMin, before, symbol, x)));
-  return b ? joinRecorded(a!, b) : a ?? [];
+// ---- One view of one or two recordings, joined by time. An exchange that fails drops out; only when none answers is it an error.
+async function whatCame<T>(jobs: Promise<T>[]): Promise<(T | null)[]> {
+  const done = await Promise.allSettled(jobs), failed = done.find(r => r.status === 'rejected');
+  if (failed && done.every(r => r.status === 'rejected')) throw failed.reason;
+  return done.map(r => r.status === 'fulfilled' ? r.value : null);
 }
+const joinedOf = (lists: readonly (RecordedSnapshot[] | null)[]) => { const [a, b] = lists.filter(x => x !== null); return a && b ? joinRecorded(a, b) : a ?? null; };
+export async function loadRecordedOf(exchanges: readonly TradeSource[], windowMin: number, before: number, symbol: string): Promise<RecordedSnapshot[]> {
+  return joinedOf(await whatCame(exchanges.map(x => loadRecorded(windowMin, before, symbol, x)))) ?? [];
+}
+/** Null until a page of every exchange still being read is there, so a picture never starts as half of one. */
 export function peekPageOf(exchanges: readonly TradeSource[], every: number, page: number, now: number, symbol: string): RecordedSnapshot[] | null {
-  const [a, b] = exchanges.map(x => peekRecordedPage(every, page, now, symbol, x));
-  return exchanges.length > 1 ? (a && b ? joinRecorded(a, b) : null) : a ?? null;
+  const lists = exchanges.map(x => peekRecordedPage(every, page, now, symbol, x));
+  return lists.includes(null) ? null : joinedOf(lists);
 }
 export async function loadPageOf(exchanges: readonly TradeSource[], every: number, page: number, symbol: string): Promise<void> {
-  await Promise.all(exchanges.filter(x => !peekRecordedPage(every, page, Date.now(), symbol, x)).map(x => loadRecordedPage(every, page, symbol, x)));
+  await whatCame(exchanges.filter(x => !peekRecordedPage(every, page, Date.now(), symbol, x)).map(x => loadRecordedPage(every, page, symbol, x)));
 }
 export function clearRecordedPages() { pages.clear(); inflight.clear(); pageUser = null; }
 
@@ -251,6 +257,11 @@ export function buildNavColumns(live: readonly Column[], recorded: readonly Colu
   for (let s = 0; s < slots; s++) {
     const time = start + s * step, c = bySlot.get(s);
     out.push(c ? { ...c, time } : { time, origin: 0, data: new Float32Array(0), trades: new Map(), price: NaN, gap: false, empty: true });
+  }
+  // A recording slower than the slots (gold's book is saved every ten seconds) holds each book until its next one.
+  if (step > 1000 && step < 10000) for (let s = 1; s < out.length; s++) {
+    const cur = out[s]!, prev = out[s - 1]!;
+    if (!isBook(cur) && !Number.isFinite(cur.price) && prev.recorded && isBook(prev) && isBook(out[s + 1])) out[s] = { ...prev, time: cur.time, trades: new Map() };
   }
   // One-second holes right next to live book columns are sampling jitter, not missing history.
   if (step === 1000) for (let s = 1; s < out.length; s++) {

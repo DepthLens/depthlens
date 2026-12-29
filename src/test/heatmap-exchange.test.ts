@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { bookEdges, exchangeNote, exchangesOf, hasExchangeChoice, joinBars, joinRecorded, joinSnapshot, priceExchange, recordedFor, restoreHeatExchange } from '@/lib/heatmap-exchange';
+import { JOINED_EXCHANGES, joinBars, joinRecorded, joinSnapshot, joinsExchanges } from '@/lib/heatmap-exchange';
+import { readFileSync } from 'node:fs';
 import { HeatmapBuffer } from '@/lib/heatmap-data';
 import { heatCandles } from '@/lib/heatmap-candles';
 import { joinColumns } from '@/lib/heatmap-grid';
@@ -12,22 +13,13 @@ vi.mock('@/lib/market-stream', () => ({ marketStream: vi.fn((_url, receive, _sta
 const T = Date.UTC(2026, 11, 29, 9), ts = new Date(T).toISOString();
 const snap = (source: string, base: number, bids: number[], asks: number[], more: Partial<RecordedSnapshot> = {}): RecordedSnapshot => ({ ts, source, mid: 3600, step: .5, base, bids, asks, ...more }) as RecordedSnapshot;
 
-describe('the choice', () => {
-  it('exists for gold only, starts on Binance and ignores unknown stored values', () => {
-    expect(hasExchangeChoice('XAUUSDT')).toBe(true); expect(hasExchangeChoice('BTCUSDT')).toBe(false);
-    expect([null, 'okx', 'bybit', 'both'].map(restoreHeatExchange)).toEqual(['binance', 'binance', 'bybit', 'both']);
-    expect(exchangesOf('both')).toEqual(['binance', 'bybit']); expect(['binance', 'bybit', 'both'].map(x => priceExchange(x as 'both'))).toEqual(['binance', 'bybit', 'binance']);
+describe('both exchanges behind one picture', () => {
+  it('is for gold only, with Binance first for the price', () => {
+    expect(joinsExchanges('XAUUSDT')).toBe(true); expect(joinsExchanges('BTCUSDT')).toBe(false); expect(JOINED_EXCHANGES).toEqual(['binance', 'bybit']);
   });
-  it('says what is on screen: price difference, a missing book, or still connecting', () => {
-    expect(exchangeNote('both', ['binance', 'bybit'], false, .35)).toBe('Bybit 0.35 higher'); expect(exchangeNote('both', ['binance', 'bybit'], false, -1.2)).toBe('Bybit 1.20 lower');
-    expect(exchangeNote('both', ['binance'], false, null)).toBe('Connecting to Bybit…'); expect(exchangeNote('both', ['binance'], true, null)).toBe('Bybit not connected, only Binance shown');
-    expect(exchangeNote('bybit', ['bybit'], false, null)).toBe(''); expect(exchangeNote('both', [], false, null)).toBe('Connecting to Binance and Bybit…');
-  });
-  it('uses only recordings that exist', () => {
-    expect(recordedFor('both', ['binance'])).toEqual(['binance']); expect(recordedFor('bybit', ['binance'])).toEqual([]); expect(recordedFor('both', ['binance', 'bybit'])).toEqual(['binance', 'bybit']);
-  });
-  it('finds where the nearest orders of a book end', () => {
-    expect(bookEdges([99, 97, 98, 50], [101, 103, 102, 150], 3)).toEqual({ lo: 97, hi: 103 }); expect(bookEdges([], [1])).toBeNull();
+  it('never names an exchange on the heatmap', () => {
+    const text = readFileSync('src/components/Heatmap.tsx', 'utf8').replace(/^\s*(\/\/|\*|\/\*|import).*$/gm, '');
+    expect(text).not.toMatch(/>[^<{]*(Binance|Bybit)[^<{]*</); expect(text).not.toMatch(/(title|label|aria-label|placeholder)=["'{`][^"'}`]*(Binance|Bybit)/);
   });
 });
 
@@ -53,7 +45,7 @@ describe('two books in one picture', () => {
   });
   it('joins one-minute candles: price from the first exchange, volume from both', () => {
     const bar = { start: T, open: 1, high: 3, low: 1, close: 2, volume: 10, buy: 4 };
-    expect(joinBars([bar], [{ start: T, open: 9, high: 9, low: 5, close: 5, volume: 6 }])).toEqual([{ ...bar, volume: 16, buy: 4 }]); expect(joinBars([bar], [])).toEqual([bar]);
+    expect(joinBars([bar], [{ start: T, open: 9, high: 9, low: 5, close: 5, volume: 6 }])).toEqual([{ ...bar, volume: 16, buy: 4 }]); expect(joinBars([bar], [])).toEqual([bar]); expect(joinBars([], [bar])).toEqual([bar]);
   });
 });
 
@@ -65,13 +57,14 @@ describe('two recordings in one picture', () => {
     expect(r).toMatchObject({ source: 'both', high: 3601, low: 3599, close: 3600.2 }); expect(r.trade_levels).toHaveLength(2);
     const c = snapshotToColumn(r, .5); expect(c.mixed).toBe(true); expect(c.price).toBe(3600.2); expect(Math.max(...(c.pricePath ?? []))).toBe(3601);
   });
-  it('shows no book for a moment that only one exchange recorded, but keeps the price', () => {
-    const r = joinSnapshot(snap('binance', 3599, [10], [5], price), undefined); expect(r.bids).toEqual([]); expect(r.close).toBe(3600.2);
-    expect(joinSnapshot(snap('binance', 3599, [10], [5], price), snap('bybit', 3599, [], [])).asks).toEqual([]);
+  it('a moment that only one exchange recorded shows the book of that one', () => {
+    const r = joinSnapshot(snap('binance', 3599, [10], [5], price), undefined); expect(r.bids).toEqual([10]); expect(r.close).toBe(3600.2);
+    expect(joinSnapshot(snap('binance', 3599, [10], [5], price), snap('bybit', 3599, [], [])).asks).toEqual([5]);
+    expect(joinSnapshot(snap('binance', 3599, [], [], price), snap('bybit', 3598, [7], [2]))).toMatchObject({ base: 3598, bids: [7], asks: [2], close: 3600.2 });
   });
   it('matches by time and gives the same result object for the same two lists', () => {
     const a = [snap('binance', 3599, [10], [0], price)], b = [snap('bybit', 3599, [7], [0]), { ...snap('bybit', 3599, [9], [0]), ts: new Date(T + 5000).toISOString() }];
-    const rows = joinRecorded(a, b); expect(rows).toHaveLength(1); expect(rows[0]!.bids).toEqual([17]); expect(joinRecorded(a, b)).toBe(rows); expect(joinRecorded(a, [])).not.toBe(rows);
+    const rows = joinRecorded(a, b); expect(rows.map(r => r.bids)).toEqual([[17], [9]]); expect(joinRecorded(a, b)).toBe(rows); expect(joinRecorded(a, [])).not.toBe(rows);
   });
 });
 

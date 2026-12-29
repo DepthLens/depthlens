@@ -6,7 +6,7 @@ import { loadHeatmapBuffer, saveHeatmapBuffer } from './heatmap-persist';
 import { depthRowSize, heatRowSize } from './tool-layout';
 import { joinBars } from './heatmap-exchange';
 
-/** 'both' holds Binance and Bybit in one picture (gold only). */
+/** 'both' holds Binance and Bybit in one picture (gold). */
 export type HeatSource = 'binance' | 'bybit' | 'poll' | 'both';
 
 type Entry = { buffer: HeatmapBuffer; restored: boolean; calibrated: boolean; depthSpan: number; saved?: string };
@@ -26,14 +26,14 @@ export function setHeatSource(source: HeatSource) {
 
 const RESTORE_MAX_AGE = 60 * 60 * 1000; // restore only if saved less than 60 minutes ago
 const BACKFILL_EVERY = 5 * 60 * 1000; // at most one backfill per pair+source every 5 minutes
-const CHOICE_BACKFILL_EVERY = 60 * 1000; // returning to an exchange on the heatmap
+const JOINED_BACKFILL_EVERY = 60 * 1000; // coming back to the pair both exchanges are shown for
 const RATE_LIMIT_PAUSE = 60 * 1000; // 429/418 stops backfill for 60 seconds
 const lastBackfill = new Map<string, number>();
 let blockedUntil = 0;
 
-export function getHeatmapEntry(source: HeatSource, symbol: string, price: number, chosen = false): Entry {
-  // A choice made on the heatmap keeps every exchange's own history; only the live price's own switch clears it.
-  if (!chosen) setHeatSource(source);
+export function getHeatmapEntry(source: HeatSource, symbol: string, price: number, joined = false): Entry {
+  // The joined picture has its own history; only the live price's own switch clears the others.
+  if (!joined) setHeatSource(source);
   const k = key(source, symbol);
   let entry = entries.get(k);
   if (!entry) {
@@ -41,7 +41,7 @@ export function getHeatmapEntry(source: HeatSource, symbol: string, price: numbe
     entry.buffer.mixed = source === 'both';
     entries.set(k, entry);
     void restoreAndBackfill(k, source, symbol, entry);
-  } else if (chosen && entry.restored) void backfill(source, symbol, entry.buffer, CHOICE_BACKFILL_EVERY); // the time spent on another exchange
+  } else if (joined && entry.restored) void backfill(source, symbol, entry.buffer, JOINED_BACKFILL_EVERY); // the time spent on another pair
   return entry;
 }
 
@@ -176,7 +176,7 @@ export async function backfill(source: HeatSource, symbol: string, buffer: Heatm
       before = oldest;
     }
   }
-  const priced = trades.length; // in "both" only Binance trades say where the price was
+  const priced = trades.length; // in "both" Binance trades say where the price was, Bybit's only when there are none
   if (useBybit) {
     const data = await fetchJson(`https://api.bybit.com/v5/market/recent-trade?category=linear&symbol=${symbol}&limit=1000`);
     const list = data?.result?.list;
@@ -203,7 +203,7 @@ export async function backfill(source: HeatSource, symbol: string, buffer: Heatm
   }
 
   const lastPrice = new Map<number, number>();
-  for (const t of (source === 'both' ? trades.slice(0, priced) : [...trades]).sort((a, b) => a.time - b.time)) lastPrice.set(Math.floor(t.time / COLUMN_MS) * COLUMN_MS, t.price);
+  for (const t of (source === 'both' && priced ? trades.slice(0, priced) : [...trades]).sort((a, b) => a.time - b.time)) lastPrice.set(Math.floor(t.time / COLUMN_MS) * COLUMN_MS, t.price);
   const withTrades: Column[] = [];
   addHistory(buffer, bars, tradesBySec, now, from, withTrades, lastPrice);
   buffer.fill(withTrades);
