@@ -130,7 +130,24 @@ export const wheelAct = (sx: number, sy: number, shift: boolean, ctrl: boolean, 
 export const ZOOM_MIN = 2, ZOOM_MAX = 60, ZOOM_MAX_RECORDED = 240; // minutes on screen: the closest look, the live hour, and with recorded history
 /** Minutes on screen after a wheel turn: about a tenth per notch as on the candle chart, less for the small steps of a touchpad. */
 export function wheelZoom(windowMin: number, dy: number, max: number): number {
-  return Math.max(ZOOM_MIN, Math.min(max, windowMin * Math.exp(Math.max(-1, Math.min(1, dy / 100)) * .1)));
+  return clampWindow(windowMin * Math.exp(Math.max(-1, Math.min(1, dy / 100)) * .1), max);
+}
+/** Minutes on screen, kept between the closest look and the longest window. */
+export const clampWindow = (windowMin: number, max: number): number => Math.max(ZOOM_MIN, Math.min(max, windowMin));
+
+/** Two fingers on the plot: `dx` and `dy` are how far apart they are. Each direction zooms its own axis, sideways time and
+ *  up/down price, and a slanted pair both. A direction the fingers hardly reach is left alone, because a few px of
+ *  shaking there would be a large part of it; it joins in, from where it is, once they open that way. */
+export type Pinch = { dx: number; dy: number; time: boolean; price: boolean };
+const PINCH_LEAST = 24, PINCH_SHARE = .5;
+const pinched = (own: number, other: number) => own >= PINCH_LEAST && own >= other * PINCH_SHARE;
+export const pinchStart = (dx: number, dy: number): Pinch => ({ dx, dy, time: pinched(dx, dy), price: pinched(dy, dx) });
+/** `time` and `price`: how much of the first range is left, half as much with the fingers twice as far apart and 1 for a
+ *  direction left alone. A new `from` means a direction just joined in: count from here, and from the picture as it is now. */
+export function pinchZoom(from: Pinch, dx: number, dy: number): { from: Pinch; time: number; price: number } {
+  const time = from.time || pinched(dx, dy), price = from.price || pinched(dy, dx);
+  if (time !== from.time || price !== from.price) return { from: { dx, dy, time, price }, time: 1, price: 1 };
+  return { from, time: time ? from.dx / Math.max(PINCH_LEAST, dx) : 1, price: price ? from.dy / Math.max(PINCH_LEAST, dy) : 1 };
 }
 /** Where a paused picture ends after a zoom, so the moment under the pointer (0 left, 1 right) stays under it. */
 export const zoomedEnd = (end: number, fromMs: number, toMs: number, at: number): number => end + (1 - Math.max(0, Math.min(1, at))) * (toMs - fromMs);

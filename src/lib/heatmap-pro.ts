@@ -72,15 +72,15 @@ export type BookScale = { lo: number; hi: number; /** How much stronger recorded
 export const USUAL_TO_LARGEST = 3;
 export const SCALE_EVERY_MS = 5000, SCALE_EARLY_MS = 1000, SCALE_EARLY_BOOKS = 12, SCALE_SAMPLES = 48;
 const hasBook = (c: Column) => !c.gap && !c.priceOnly && !c.empty && c.data.length > 0;
-/** Resting sizes on screen, from at most SCALE_SAMPLES columns evenly spread back from the newest one. */
-export function bookSizes(cols: readonly Column[], rows: number, topIdx: number, g: number): { values: number[]; books: number; recorded: number[] } {
+/** Resting sizes in `rows` rows of `g` buckets down from `topIdx`, from at most SCALE_SAMPLES columns evenly spread back from the newest one. */
+export function bookSizes(cols: readonly Column[], rows: number, topIdx: number | ((c: Column) => number), g: number): { values: number[]; books: number; recorded: number[] } {
   const book = cols.filter(hasBook), values: number[] = [], recorded: number[] = [], every = Math.max(1, Math.floor(book.length / SCALE_SAMPLES));
   // Few columns are read in full; with many, every second row of each (odd and even in turn) is plenty.
   const skip = book.length < 8 ? 1 : 2;
   for (let i = book.length - 1, n = 0; i >= 0; i -= every, n++) {
-    const { data, origin, rowStep } = book[i]!;
+    const { data, origin, rowStep } = book[i]!, top = typeof topIdx === 'number' ? topIdx : topIdx(book[i]!);
     for (let r = skip > 1 ? n % 2 : 0; r < rows; r += skip) {
-      let sum = 0; const from = topIdx - r * g - origin;
+      let sum = 0; const from = top - r * g - origin;
       for (let k = 0; k < g; k++) sum += data[from - k] ?? 0;
       if (sum > 0) (rowStep ? recorded : values).push(sum);
     }
@@ -89,15 +89,30 @@ export function bookSizes(cols: readonly Column[], rows: number, topIdx: number,
 }
 /** Is it time to read the sizes again? At once while there is no range, every second while the book is new, then every five. */
 export const scaleDue = (scale: BookScale | null, now: number) => !scale || now - scale.at >= (scale.books < SCALE_EARLY_BOOKS ? SCALE_EARLY_MS : SCALE_EVERY_MS);
-/** The colour range for the book on screen. With no sizes in view the last range stays; null until the first book. */
-export function bookScale(last: BookScale | null, cols: readonly Column[], rows: number, topIdx: number, g: number, lowCut: number, highCut: number, now: number): BookScale | null {
+/** The colour range for the rows given. With no sizes in them the last range stays; null until the first book. */
+export function bookScale(last: BookScale | null, cols: readonly Column[], rows: number, topIdx: number | ((c: Column) => number), g: number, lowCut: number, highCut: number, now: number, stronger = 1): BookScale | null {
   const { values: fine, books, recorded } = bookSizes(cols, rows, topIdx, g), values = fine.length ? fine : recorded;
   if (!values.length) return last && { ...last, at: now, books };
   const { lo, hi } = scaleRange(values, lowCut, highCut);
   // Rows of nearly one size have no largest order: they sit in the calm part, not at red.
   const top = (v: number[], high: number) => Math.max(high, percentile(v, 50) * USUAL_TO_LARGEST);
-  const lift = fine.length && recorded.length ? top(fine, hi) / top(recorded, scaleRange(recorded, lowCut, highCut).hi) : 1;
+  const lift = fine.length && recorded.length ? top(fine, hi) / top(recorded, scaleRange(recorded, lowCut, highCut).hi) * stronger : 1;
   return { lo, hi: top(values, hi), lift, at: now, books };
+}
+/** The terminal's range is read this many buckets either side of each moment's own price, never from the rows on screen: an
+ *  order keeps its colour, and the legend its numbers, however far the price is zoomed or moved. */
+export const SCALE_REACH = 100;
+/** Recorded walls are spread over their taller rows, live ones stand in a single row: this much more keeps a wall one colour across the join. */
+export const RECORDED_STRONGER = 1.5;
+/** A new reading replaces the range in use only when it differs by more than this factor. */
+export const SCALE_STEADY = 1.25;
+export function priceScale(last: BookScale | null, cols: readonly Column[], g: number, lowCut: number, highCut: number, now: number): BookScale | null {
+  const up = Math.ceil(SCALE_REACH / g);
+  const next = bookScale(last, cols, up * 2, c => (Math.floor((c.origin + c.data.length / 2) / g) + up) * g - 1, g, lowCut, highCut, now, RECORDED_STRONGER);
+  if (!last || !next || last.books < SCALE_EARLY_BOOKS) return next;
+  // Small changes from one reading to the next (or from a longer window) are not worth a new colour for every order.
+  const steady = (a: number, b: number) => a / b < SCALE_STEADY && b / a < SCALE_STEADY;
+  return { ...next, ...steady(next.hi, last.hi) ? { lo: last.lo, hi: last.hi } : {}, ...steady(next.lift, last.lift) ? { lift: last.lift } : {} };
 }
 /** A recorded book was saved in rows taller than the ones on screen, so each order is spread thin over several of them and
  * looks smaller than it was. Its colours are read against its own largest rows, but never above the saved row's real total. */

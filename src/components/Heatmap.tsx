@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { heatColor, COLUMN_MS, type Column, type HeatTrade } from '@/lib/heatmap-data';
 import { LONG_WINDOWS, loadRetentionStats, recordedOldestMs, retentionLine, setRecordedOldest, type RetentionStats, buildNavColumns, fillGaps, historyRange, loadPageOf, loadRecordedOf, loadRecorderStatus, pageEvery, pageSpanMs, peekPageOf, recordedEvery, snapshotsToColumns, thinColumns, type RecordedSnapshot, type RecorderStatus } from '@/lib/heatmap-recorded';
 import { SPHERE_CELL_PX, SPHERE_MAX_R, bubbleNumber, gatherSpheres, joinSpheres, sphereRadius, sphereReference, type SphereTrade } from '@/lib/heatmap-bubbles';
-import { DEFAULT_PRO, HEATMAP_PRO_KEY, bookScale, restoreProSettings, scaleDue, columnFlows, volumeBars, sessionProfile, replayAdvance, type BookScale, type ProSettings, type ColumnFlow } from '@/lib/heatmap-pro';
+import { DEFAULT_PRO, HEATMAP_PRO_KEY, priceScale, restoreProSettings, scaleDue, columnFlows, volumeBars, sessionProfile, replayAdvance, type BookScale, type ProSettings, type ColumnFlow } from '@/lib/heatmap-pro';
 import { candleBodyWidth, heatCandleSeconds, heatCandles, heldCandleSeconds } from '@/lib/heatmap-candles';
 import { MarkerEngine, type Marker } from '@/lib/heatmap-markers';
 import { AlertGate, DEFAULT_ALERTS, alertsKey, restoreAlerts, type AlertSettings } from '@/lib/heatmap-alerts';
@@ -23,7 +23,7 @@ import { holdTradeSources, type HeldTrade, type TradeSource } from '@/lib/live-p
 import { ALONE_AFTER_MS, JOINED_EXCHANGES, joinsExchanges } from '@/lib/heatmap-exchange';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
 import { niceStep, depthRowSize } from '@/lib/tool-layout';
-import { SlotGrid, axisDragScale, earliestEnd, fitPriceView, followPriceView, holdsPrice, priceExtent, rowGrouping, showsMarket, slotSeconds, steadyPriceView, loadSpan, wheelAct, wheelZoom, windowLabel, zoomedEnd, ZOOM_MAX, ZOOM_MAX_RECORDED, type PriceView } from '@/lib/heatmap-grid';
+import { SlotGrid, axisDragScale, earliestEnd, fitPriceView, followPriceView, holdsPrice, priceExtent, rowGrouping, showsMarket, slotSeconds, steadyPriceView, clampWindow, loadSpan, pinchStart, pinchZoom, wheelAct, wheelZoom, windowLabel, zoomedEnd, ZOOM_MAX, ZOOM_MAX_RECORDED, type Pinch, type PriceView } from '@/lib/heatmap-grid';
 import { HEAT_LOOK, clockStep, drawCandle, drawNoData, drawSphere } from '@/lib/heatmap-paint';
 import { toolDemoEnabled, demoHeatmap } from '@/lib/tool-demo';
 import { OFF_SLOTS, RecordedDecodeCache, bookGaps, capBubbles, paintSlots, windowSlotCount } from '@/lib/heatmap-view';
@@ -173,6 +173,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     // What each offscreen slot currently shows, so only new or changed visible columns are painted.
     const paintedTimes = new Float64Array(OFF_SLOTS).fill(NaN), paintedKind = new Uint8Array(OFF_SLOTS), paintedData: (Float32Array | null)[] = new Array(OFF_SLOTS).fill(null);
     let lastDraw: { cols: readonly Column[]; colW: number; x0: number; top: number; rows: number; g: number } = { cols: [], colW: 1, x0: 0, top: 0, rows: 0, g: 1 }, moreWork = false;
+    let pinch: { from: Pinch; windowMin: number; view: PriceView; x: number; y: number } | null = null; // two fingers on the chart
     let dragging = false, shownNow = NaN; // the last price of the time on screen
     const layout = { W: 0, HW: 0, H: 0, panelsH: 0, ladderW: 0 };
     const markerEngine = new MarkerEngine(); let markerKey = '', markerAt = 0;
@@ -418,7 +419,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
         // A stretch still being decoded has only part of its prices; the range waits for the rest.
         else if (navOn() && moreWork) { /* keep the range */ }
         else if (!hand && c.pro.autoFit) view.current = steadyPriceView(view.current, fit(), area, shownPrice);
-        else if (!dragging && (!hand || hand.follow || (navOn() && !showsMarket(view.current, area, span / 2)))) view.current = followPriceView(view.current, shownPrice);
+        else if (!dragging && !pinch && (!hand || hand.follow || (navOn() && !showsMarket(view.current, area, span / 2)))) view.current = followPriceView(view.current, shownPrice);
       }
       const center = view.current.center;
       if (!cols.length || !Number.isFinite(center)) {
@@ -435,8 +436,9 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       // The first row lies just below `top`, so it holds the bucket that ends there.
       const topIdx0 = Math.round(top / buffer.bucket) - 1, stepMs = stepMsCur;
       // Sample a bounded histogram every five seconds, never on animation frames; no range (and no colour) before the first book.
-      const cutKey = `${c.pro.lowCut}:${c.pro.highCut}:${rows}:${g}:${buffer.bucket}`;
-      if (scaleDue(scale, Date.now()) || cutKey !== lastCutKey) scale = bookScale(scale, cols, rows, topIdx0, g, c.pro.lowCut, c.pro.highCut, Date.now());
+      // Neither the rows on screen nor how many are joined into one matter to it, so a price zoom changes no colour.
+      const cutKey = `${c.pro.lowCut}:${c.pro.highCut}:${c.grouping}:${buffer.bucket}`, cuts = cutKey !== lastCutKey;
+      if (scaleDue(scale, Date.now()) || cuts) scale = priceScale(cuts && scale ? { ...scale, books: 0 } : scale, cols, c.grouping, c.pro.lowCut, c.pro.highCut, Date.now());
       lastCutKey = cutKey;
       const scaleLo = scale?.lo ?? 0, scaleHi = scale?.hi ?? 1;
       const contrast = c.intensity, lift = scale?.lift ?? 1;
@@ -459,7 +461,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
         paintedTimes[slot] = col.time; paintedKind[slot] = kind; paintedData[slot] = data;
         todo.push({ slot, col });
       }
-      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, contrast, scale ? c.pro.minRow : Infinity, c.pro.soft, { lift, row: bs });
+      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, contrast, scale ? c.pro.minRow : Infinity, c.pro.soft, { lift, row: buffer.bucket * c.grouping }, c.grouping);
       cacheKey = key;
       lastDraw = { cols, colW, x0, top, rows, g };
       ctx.imageSmoothingEnabled = false; offCtx.imageSmoothingEnabled = false;
@@ -858,15 +860,22 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     const setByHand = () => { hand = { follow: !Number.isFinite(shownNow) || holdsPrice(view.current, shownNow) }; };
     // Price zoom limits: a few rows up close, ten percent of the price far out.
     const clampBand = (band: number) => Math.min((priceNow() ?? view.current.center) * .1, Math.max(buffer.bucket * 12, band));
+    const longest = () => recordedOn() ? ZOOM_MAX_RECORDED : ZOOM_MAX;
     /** Time zoom: live, the picture stays at "now"; back in time the moment under the pointer stays where it is. */
-    const zoomTime = (dy: number, at: number) => {
-      const c = controls.current, was = c.windowMin, next = wheelZoom(was, dy, recordedOn() ? ZOOM_MAX_RECORDED : ZOOM_MAX);
+    const zoomTime = (next: number, at: number) => {
+      const c = controls.current, was = c.windowMin;
       if (next === was) return;
       c.windowMin = wheelWindow = next; setWindowMin(next);
       if (nav.current.end !== null && !replayRef.current.on) {
         const now = Date.now(), end = zoomedEnd(nav.current.end, was * 60000, next * 60000, at);
         if (end >= now - 500) goLive(); else nav.current.end = Math.max(end, earliestEnd(oldestMs(), next * 60000, now));
       }
+      dirty = true; schedule();
+    };
+    /** Price zoom from a range to a new height; the price at `at` (0 top, 1 bottom) stays where it is. */
+    const zoomPrice = (from: PriceView, to: number, at: number) => {
+      const band = clampBand(to), anchor = from.center + from.band * (.5 - at);
+      view.current = { center: anchor - (anchor - from.center) * band / from.band, band }; setByHand();
       dirty = true; schedule();
     };
     // Wheel: over the plot it zooms time, on the price axis (or as a pinch) price; Shift or a sideways swipe moves time.
@@ -877,38 +886,43 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       const sx = e.deltaX * unit, sy = e.deltaY * unit;
       const act = wheelAct(sx, sy, e.shiftKey, e.ctrlKey, e.clientX - rect.left <= (layout.W || rect.width - AXIS_W));
       if (act === 'move') panTime(-(sx || sy));
-      if (act === 'zoom') zoomTime(e.deltaMode === 1 ? sy * 2 : sy, (e.clientX - rect.left) / (layout.HW || 1));
+      if (act === 'zoom') zoomTime(wheelZoom(controls.current.windowMin, e.deltaMode === 1 ? sy * 2 : sy, longest()), (e.clientX - rect.left) / (layout.HW || 1));
       if (act !== 'price') return;
       const H = layout.H || rect.height - AXIS_H;
-      const { center: mid, band } = view.current, anchor = mid + band / 2 - ((e.clientY - rect.top) / H) * band;
-      const next = clampBand(band * Math.exp(sy * 0.0015));
-      view.current = { center: anchor - (anchor - mid) * next / band, band: next }; setByHand();
-      dirty = true; schedule();
+      zoomPrice(view.current, view.current.band * Math.exp(sy * 0.0015), (e.clientY - rect.top) / H);
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
 
     // Drag on the plot moves price or time; drag on the price axis stretches the price scale, as on the candle chart.
     let lastY = 0, lastX = 0, startX = 0, startY = 0, axis: '' | 'time' | 'price' | 'scale' = '', scaleBand = 0, scaleCenter = 0, scaleAt = 0;
-    const touches = new Map<number, number>();
-    let pinchStart = 0, pinchBand = 0;
-    const spread = () => { const ys = [...touches.values()]; return Math.abs((ys[0] ?? 0) - (ys[1] ?? 0)); };
+    const touches = new Map<number, { x: number; y: number }>();
+    const fingers = () => { const [a, b] = [...touches.values()]; return { dx: Math.abs(a!.x - b!.x), dy: Math.abs(a!.y - b!.y), x: (a!.x + b!.x) / 2, y: (a!.y + b!.y) / 2 }; };
+    /** What two fingers started from, and where between them the zoom is held. */
+    const startPinch = (from?: Pinch) => { const f = fingers(), rect = canvas.getBoundingClientRect(); pinch = { from: from ?? pinchStart(f.dx, f.dy), windowMin: controls.current.windowMin, view: { ...view.current }, x: (f.x - rect.left) / (layout.HW || rect.width), y: (f.y - rect.top) / (layout.H || rect.height) }; };
     const onAxis = (e: { clientX: number; clientY: number }) => { const rect = canvas.getBoundingClientRect(), x = e.clientX - rect.left, W = layout.W || rect.width - AXIS_W; return x > W && x <= W + AXIS_W && e.clientY - rect.top <= (layout.H || rect.height - AXIS_H); };
     const onDown = (e: PointerEvent) => {
       if (e.button) return;
       if (e.pointerType === 'touch') {
-        touches.set(e.pointerId, e.clientY);
-        if (touches.size === 2) { dragging = false; pinchStart = Math.max(10, spread()); pinchBand = view.current.band; canvas.setPointerCapture(e.pointerId); return; }
+        touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (touches.size > 1) { dragging = false; onLeave(); canvas.setPointerCapture(e.pointerId); if (touches.size === 2) startPinch(); return; }
       }
       dragging = true; lastY = startY = e.clientY; lastX = startX = e.clientX; axis = onAxis(e) ? 'scale' : ''; scaleBand = view.current.band; scaleCenter = view.current.center; scaleAt = Number.isFinite(shownNow) && holdsPrice(view.current, shownNow) ? shownNow : scaleCenter; canvas.setPointerCapture(e.pointerId);
     };
     const onMove = (e: PointerEvent) => {
       if (e.pointerType === 'touch' && touches.has(e.pointerId)) {
-        touches.set(e.pointerId, e.clientY);
-        if (touches.size === 2) {
-          // Pinch zooms the price range (fingers apart = fewer rows = zoom in).
-          view.current.band = clampBand(pinchBand * pinchStart / Math.max(10, spread())); setByHand();
-          dirty = true; schedule(); return;
+        touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pinch) {
+          // Fingers apart = less time and fewer prices on screen; each direction zooms its own axis.
+          const f = fingers(), z = pinchZoom(pinch.from, f.dx, f.dy);
+          if (z.from !== pinch.from) startPinch(z.from);
+          else {
+            if (z.from.time) zoomTime(clampWindow(pinch.windowMin * z.time, longest()), pinch.x);
+            if (z.from.price) zoomPrice(pinch.view, pinch.view.band * z.price, pinch.y);
+          }
+          return;
         }
+        // The finger left over from a pinch neither drags nor points.
+        if (!dragging) return;
       }
       if (dragging && axis === 'scale') {
         if (Math.abs(e.clientY - startY) < 3 && view.current.band === scaleBand) return;
@@ -990,7 +1004,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     };
     const onUp = (e: PointerEvent) => {
       const tap = dragging && !axis && e.pointerType === 'touch';
-      touches.delete(e.pointerId); if (dragging) { dirty = true; schedule(); } dragging = false;
+      touches.delete(e.pointerId); pinch = null; if (touches.size === 2) startPinch(); if (dragging) { dirty = true; schedule(); } dragging = false;
       if (tap) showTip(e.clientX, e.clientY);
     };
     const onLeave = () => { if (tooltipRef.current) tooltipRef.current.style.display = 'none'; };
