@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
 import { ChevronDown, X } from 'lucide-react';
 import { MarketList } from '@/components/MarketList';
 import { matchesMarket, type PriceSpec, type Quote } from '@/lib/market-data';
+import { menuFit, seenArea } from '@/lib/menu-fit';
 
 /** Two overlapping coins with a small swap arrow — the Pairs mark. */
 export function PairsIcon({ className = 'size-4' }: { className?: string }) {
@@ -12,6 +13,9 @@ export function PairsIcon({ className = 'size-4' }: { className?: string }) {
   </svg>;
 }
 
+// Phones: the open field and its list take the screen's width, less the button row's own spacing and any notch.
+const PHONE_WIDTH = 'w-[calc(100vw-1.75rem-env(safe-area-inset-left)-env(safe-area-inset-right))]';
+
 type Props = { pairs: string[]; quotes: MutableRefObject<Record<string, Quote>>; specs: Record<string, PriceSpec>; labels: Record<string, string>; active: string; status: string; select: (s: string) => void; query: string; setQuery: (q: string) => void; mobile: boolean };
 
 /** Yellow Pairs button that morphs into a search box with the pairs list floating below it. */
@@ -19,6 +23,14 @@ export function PairsSelector({ pairs, quotes, specs, labels, active, status, se
   const [open, setOpen] = useState(false), [shown, setShown] = useState(false), [leaving, setLeaving] = useState(false);
   const root = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null);
   useEffect(() => { if (open) { setShown(true); setLeaving(false); return; } if (!shown) return; setLeaving(true); const t = setTimeout(() => { setShown(false); setLeaving(false); }, 200); return () => clearTimeout(t); }, [open]);
+  // The list ends above the bottom of the screen, so its last pairs can be reached on a short one too.
+  const [room, setRoom] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => { const b = root.current?.getBoundingClientRect(); if (b) setRoom(menuFit({ left: b.left, top: b.bottom + 4 }, 0, seenArea(0)).maxHeight); };
+    place(); window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [open, mobile]);
   useEffect(() => { if (open) requestAnimationFrame(() => input.current?.focus()); }, [open]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -37,9 +49,9 @@ export function PairsSelector({ pairs, quotes, specs, labels, active, status, se
     const hit = pairs.find(p => p.replace('/', '') === q) ?? pairs.find(p => p.replace('/', '').startsWith(q)) ?? pairs.find(p => p.replace('/', '').includes(q)) ?? pairs.find(p => matchesMarket(p, labels[p], q));
     if (hit) pick(hit);
   };
-  const width = mobile ? 'w-[calc(100vw-1rem)]' : 'w-72';
+  const width = mobile ? PHONE_WIDTH : 'w-72';
   return <div ref={root} className="relative shrink-0">
-    <div className={`flex h-9 items-center overflow-hidden rounded-md transition-all duration-200 ease-out mobile:h-10 ${open ? `${mobile ? 'w-[calc(100vw-1rem)]' : 'w-60'} border border-t-accent bg-t-bg` : 'btn-accent w-[6.5rem] mobile:w-10'}`}>
+    <div className={`flex h-9 items-center overflow-hidden rounded-md transition-all duration-200 ease-out mobile:h-10 ${open ? `${mobile ? PHONE_WIDTH : 'w-60'} border border-t-accent bg-t-bg` : 'btn-accent w-[6.5rem] mobile:w-10'}`}>
       {open ? <>
         <PairsIcon className="pairs-mark ml-2.5 size-4 shrink-0 text-t-accent"/>
         <input ref={input} aria-label="Search futures pairs" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={enter} placeholder="Search pairs" className="pairs-field h-full min-w-0 flex-1 bg-transparent px-2 text-sm text-t-text outline-none mobile:text-base"/>
@@ -48,7 +60,7 @@ export function PairsSelector({ pairs, quotes, specs, labels, active, status, se
         <PairsIcon className="size-4 shrink-0"/>{!mobile && <span className="pairs-title flex items-center gap-1.5">Pairs<ChevronDown className="size-3.5 opacity-70"/></span>}
       </button>}
     </div>
-    {shown && <div role="dialog" aria-label="Pairs" className={`${leaving ? 'om-out' : 'om-in'} absolute ${mobile ? 'right-0 origin-[calc(100%-1.25rem)_0]' : 'left-0 origin-[3.25rem_0]'} top-full z-40 mt-1 flex max-h-[60vh] ${width} flex-col overflow-hidden rounded-md border border-t-border bg-t-panel shadow-2xl ${mobile ? 'h-[70vh] max-h-[70vh]' : 'h-[60vh]'}`}>
+    {shown && <div role="dialog" aria-label="Pairs" style={room ? { maxHeight: `min(${mobile ? '70vh' : '60vh'}, ${room}px)` } : undefined} className={`${leaving ? 'om-out' : 'om-in'} absolute ${mobile ? 'right-0 origin-[calc(100%-1.25rem)_0]' : 'left-0 origin-[3.25rem_0]'} top-full z-40 mt-1 flex max-h-[60vh] ${width} flex-col overflow-hidden rounded-md border border-t-border bg-t-panel shadow-2xl ${mobile ? 'h-[70vh] max-h-[70vh]' : 'h-[60vh]'}`}>
       <div className="flex items-center justify-between px-3 py-2 text-[10px] uppercase text-t-muted"><span>USDT Futures</span><span>{pairs.length} pairs</span></div>
       <MarketList pairs={pairs} quotes={quotes} specs={specs} labels={labels} query={query} active={active} status={status} select={pick}/>
     </div>}
