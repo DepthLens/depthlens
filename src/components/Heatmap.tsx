@@ -23,7 +23,7 @@ import { holdTradeSources, type HeldTrade, type TradeSource } from '@/lib/live-p
 import { ALONE_AFTER_MS, JOINED_EXCHANGES, joinsExchanges } from '@/lib/heatmap-exchange';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
 import { niceStep, depthRowSize } from '@/lib/tool-layout';
-import { SlotGrid, axisDragScale, earliestEnd, fitPriceView, followPriceView, holdsPrice, priceExtent, rowGrouping, showsMarket, slotSeconds, steadyPriceView, type PriceView } from '@/lib/heatmap-grid';
+import { SlotGrid, axisDragScale, earliestEnd, fitPriceView, followPriceView, holdsPrice, priceExtent, rowGrouping, showsMarket, slotSeconds, steadyPriceView, wheelAct, type PriceView } from '@/lib/heatmap-grid';
 import { HEAT_LOOK, clockStep, drawCandle, drawNoData, drawSphere } from '@/lib/heatmap-paint';
 import { toolDemoEnabled, demoHeatmap } from '@/lib/tool-demo';
 import { OFF_SLOTS, RecordedDecodeCache, bookGaps, capBubbles, paintSlots, windowSlotCount } from '@/lib/heatmap-view';
@@ -200,7 +200,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     const recordedOn = () => !demo && recordedPair;
     setRecordedAvail(recordedOn()); setRecordedShown(false); setHistoryError(null); setRange(null);
     // ---- Time navigation state (paged recorded history + live buffer) ----
-    let navCols: Column[] = [], navKey = '', navAt = 0, wheelAcc = 0, wheelAt = 0, lastRange = '';
+    let navCols: Column[] = [], navKey = '', navAt = 0, lastRange = '';
     const navFailedAt = new Map<string, number>(), navPending = new Set<string>();
     nav.current = { end: null, pendingCenter: false }; setLive(true); setNavLoading(false);
     const navOn = () => nav.current.end !== null;
@@ -854,27 +854,18 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     const setByHand = () => { hand = { follow: !Number.isFinite(shownNow) || holdsPrice(view.current, shownNow) }; };
     // Price zoom limits: a few rows up close, ten percent of the price far out.
     const clampBand = (band: number) => Math.min((priceNow() ?? view.current.center) * .1, Math.max(buffer.bucket * 12, band));
-    // Wheel: plot zooms time (window steps); price axis or pinch zooms price; Shift/sideways swipe scrolls time.
+    // Wheel: the price axis (or a pinch) zooms price, Shift or a sideways swipe moves time; a plain wheel over the plot does nothing.
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const rect = canvas.getBoundingClientRect();
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
       const sx = e.deltaX * unit, sy = e.deltaY * unit;
-      if (e.shiftKey || Math.abs(sx) > Math.abs(sy)) { panTime(-(sx || sy)); return; }
-      if (!e.ctrlKey && e.clientX - rect.left <= (layout.W || rect.width - AXIS_W)) {
-        wheelAcc += sy;
-        if (Math.abs(wheelAcc) < 100 || Date.now() - wheelAt < 200) return;
-        const list: number[] = [...WINDOWS, ...(recordedOn() ? LONG_WINDOWS : [])];
-        const i = list.indexOf(controls.current.windowMin);
-        const next = list[Math.min(list.length - 1, Math.max(0, (i < 0 ? 1 : i) + (wheelAcc > 0 ? 1 : -1)))];
-        wheelAcc = 0; wheelAt = Date.now();
-        if (next !== undefined && next !== controls.current.windowMin) setWindowMin(next);
-        return;
-      }
+      const act = wheelAct(sx, sy, e.shiftKey, e.ctrlKey, e.clientX - rect.left <= (layout.W || rect.width - AXIS_W));
+      if (act === 'time') panTime(-(sx || sy));
+      if (act !== 'price') return;
       const H = layout.H || rect.height - AXIS_H;
       const { center: mid, band } = view.current, anchor = mid + band / 2 - ((e.clientY - rect.top) / H) * band;
-      const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1);
-      const next = clampBand(band * Math.exp(dy * 0.0015));
+      const next = clampBand(band * Math.exp(sy * 0.0015));
       view.current = { center: anchor - (anchor - mid) * next / band, band: next }; setByHand();
       dirty = true; schedule();
     };

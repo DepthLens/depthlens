@@ -123,6 +123,9 @@ export function steadyPriceView(current: PriceView, wanted: PriceView, extent: {
   return inside && ratio > .72 && ratio < 1.3 ? current : wanted;
 }
 
+/** What a wheel turn over the heatmap does. A plain wheel over the plot does nothing: the time window changes only in Edit. */
+export const wheelAct = (sx: number, sy: number, shift: boolean, ctrl: boolean, overPlot: boolean): 'time' | 'price' | 'none' =>
+  shift || Math.abs(sx) > Math.abs(sy) ? 'time' : ctrl || !overPlot ? 'price' : 'none';
 /** Dragging the price axis from `from` to `to` (px from the top): how much the price range grows, by the candle chart's own rule. */
 export function axisDragScale(from: number, to: number, height: number): number {
   const pad = Math.max(1, height - 1) * .2, up = (y: number) => Math.max(0, height - y) + pad;

@@ -1,6 +1,6 @@
 // Moving the heatmap by hand: dragging the price axis, going back in time, and marking time nothing was recorded for.
 import { describe, expect, it } from 'vitest';
-import { axisDragScale, earliestEnd, followPriceView, holdsPrice, joinColumns, showsMarket } from '@/lib/heatmap-grid';
+import { axisDragScale, earliestEnd, followPriceView, holdsPrice, joinColumns, showsMarket, wheelAct } from '@/lib/heatmap-grid';
 import { bookGaps } from '@/lib/heatmap-view';
 import { buildNavColumns } from '@/lib/heatmap-recorded';
 import { restoreProSettings } from '@/lib/heatmap-pro';
@@ -24,6 +24,16 @@ describe('dragging the price axis', () => {
   it('knows when nothing of the market is left on screen', () => {
     const e = { lo: 3600, hi: 3610 };
     expect(showsMarket({ center: 3605, band: 10 }, e, 0)).toBe(true); expect(showsMarket({ center: 3650, band: 10 }, e, 14)).toBe(false); expect(showsMarket({ center: 3620, band: 10 }, e, 14)).toBe(true);
+  });
+});
+
+describe('the mouse wheel', () => {
+  it('does nothing over the plot, so the time window stays as chosen in Edit', () => {
+    expect(wheelAct(0, 100, false, false, true)).toBe('none'); expect(wheelAct(0, -100, false, false, true)).toBe('none');
+  });
+  it('still zooms price on the price axis and with a pinch, and moves time with Shift or sideways', () => {
+    expect(wheelAct(0, 100, false, false, false)).toBe('price'); expect(wheelAct(0, 5, false, true, true)).toBe('price');
+    expect(wheelAct(0, 100, true, false, true)).toBe('time'); expect(wheelAct(40, 5, false, false, true)).toBe('time');
   });
 });
 
