@@ -72,6 +72,39 @@ export function balancedContrast(values: number[], lo: number, hi: number, contr
   return clamp(clamp(HEAT_GAMMA * Math.log(t) / Math.log(MID_TONE), .5, 3) * contrast, .2, 3);
 }
 
+// The colour range is read from the order book on screen, so there is none until a book has arrived: the hour of price
+// history before it has no order sizes, and a range set from nothing (0 to 1 USDT) would paint every real order as the largest.
+export type BookScale = { lo: number; hi: number; tone: number; at: number; books: number };
+export const SCALE_EVERY_MS = 5000, SCALE_EARLY_MS = 1000, SCALE_EARLY_BOOKS = 12, SCALE_SAMPLES = 48;
+const hasBook = (c: Column) => !c.gap && !c.priceOnly && !c.empty && c.data.length > 0;
+/** Resting sizes on screen, from at most SCALE_SAMPLES columns evenly spread back from the newest one. */
+export function bookSizes(cols: readonly Column[], rows: number, topIdx: number, g: number): { values: number[]; books: number } {
+  const book = cols.filter(hasBook), values: number[] = [], every = Math.max(1, Math.floor(book.length / SCALE_SAMPLES));
+  // Few columns are read in full; with many, every second row of each (odd and even in turn) is plenty.
+  const skip = book.length < 8 ? 1 : 2;
+  for (let i = book.length - 1, n = 0; i >= 0; i -= every, n++) {
+    const { data, origin } = book[i]!;
+    for (let r = skip > 1 ? n % 2 : 0; r < rows; r += skip) {
+      let sum = 0; const from = topIdx - r * g - origin;
+      for (let k = 0; k < g; k++) sum += data[from - k] ?? 0;
+      if (sum > 0) values.push(sum);
+    }
+  }
+  return { values, books: book.length };
+}
+/** Is it time to read the sizes again? At once while there is no range, every second while the book is new, then every five. */
+export const scaleDue = (scale: BookScale | null, now: number) => !scale || now - scale.at >= (scale.books < SCALE_EARLY_BOOKS ? SCALE_EARLY_MS : SCALE_EVERY_MS);
+/** The colour range for the book on screen. With no sizes in view the last range stays; null until the first book. */
+export function bookScale(last: BookScale | null, cols: readonly Column[], rows: number, topIdx: number, g: number, lowCut: number, highCut: number, now: number): BookScale | null {
+  const { values, books } = bookSizes(cols, rows, topIdx, g);
+  if (!values.length) return last && { ...last, at: now, books };
+  let { lo, hi } = scaleRange(values, lowCut, highCut);
+  // Rows of nearly one size have no largest order: they sit in the calm middle, not at red.
+  const usual = percentile(values, 50);
+  if (hi < usual * 2) { lo = Math.min(lo, usual / 2); hi = usual * 2; }
+  return { lo, hi, tone: balancedContrast(values, lo, hi, 1), at: now, books };
+}
+
 export type VolumeBar = { start: number; first: number; last: number; buy: number; sell: number; total: number };
 /** Traded volume per candle time on the heatmap's own columns; minutes from before the page opened use the exchange's own totals. */
 export function volumeBars(cols: readonly Column[], from: number, seconds: number): VolumeBar[] {

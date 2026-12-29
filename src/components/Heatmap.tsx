@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { heatColor, COLUMN_MS, type Column, type HeatTrade } from '@/lib/heatmap-data';
 import { LONG_WINDOWS, loadRetentionStats, recordedOldestMs, retentionLine, setRecordedOldest, type RetentionStats, buildNavColumns, fillGaps, historyRange, loadRecorded, loadRecordedPage, loadRecorderStatus, pageEvery, pageSpanMs, peekRecordedPage, recordedEvery, snapshotsToColumns, thinColumns, type RecordedSnapshot, type RecorderStatus } from '@/lib/heatmap-recorded';
 import { SPHERE_CELL_PX, SPHERE_MAX_R, bubbleNumber, gatherSpheres, joinSpheres, sphereRadius, sphereReference, type SphereTrade } from '@/lib/heatmap-bubbles';
-import { DEFAULT_PRO, HEATMAP_PRO_KEY, balancedContrast, restoreProSettings, scaleRange, columnFlows, volumeBars, sessionProfile, replayAdvance, type ProSettings, type ColumnFlow } from '@/lib/heatmap-pro';
+import { DEFAULT_PRO, HEATMAP_PRO_KEY, bookScale, restoreProSettings, scaleDue, columnFlows, volumeBars, sessionProfile, replayAdvance, type BookScale, type ProSettings, type ColumnFlow } from '@/lib/heatmap-pro';
 import { candleBodyWidth, heatCandleSeconds, heatCandles } from '@/lib/heatmap-candles';
 import { MarkerEngine, type Marker } from '@/lib/heatmap-markers';
 import { AlertGate, DEFAULT_ALERTS, alertsKey, restoreAlerts, type AlertSettings } from '@/lib/heatmap-alerts';
@@ -145,7 +145,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     let buffer = fixture?.buffer ?? entry.buffer;
     let depthSpan = fixture?.span ?? entry.depthSpan;
     const grid = new SlotGrid();
-    let lastCutKey = '', scaleLo = 0, scaleHi = 1, scaleTone = 1, normAt = 0, cacheKey = "", userAt = 0, sphereRef = 0, sphereKey = '';
+    let lastCutKey = '', scale: BookScale | null = null, cacheKey = "", userAt = 0, sphereRef = 0, sphereKey = '';
     // What each offscreen slot currently shows, so only new or changed visible columns are painted.
     const paintedTimes = new Float64Array(OFF_SLOTS).fill(NaN), paintedKind = new Uint8Array(OFF_SLOTS), paintedData: (Float32Array | null)[] = new Array(OFF_SLOTS).fill(null);
     let lastDraw: { cols: readonly Column[]; colW: number; x0: number; top: number; rows: number; g: number } = { cols: [], colW: 1, x0: 0, top: 0, rows: 0, g: 1 }, moreWork = false;
@@ -287,7 +287,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
     const timer = setInterval(() => {
       if (demo) { setCollected(buffer.columns.length); dirty = true; return; }
       const dbg = orderBook.debug();
-      if (dbg.source !== source) { source = dbg.source; setLiveBinance((historySource ?? source) === 'binance'); entry = getHeatmapEntry(source as HeatSource, symbol, bridge.current.latest?.price ?? NaN); buffer = entry.buffer;depthSpan=entry.depthSpan;view.current.center = NaN; }
+      if (dbg.source !== source) { source = dbg.source; setLiveBinance((historySource ?? source) === 'binance'); entry = getHeatmapEntry(source as HeatSource, symbol, bridge.current.latest?.price ?? NaN); buffer = entry.buffer;depthSpan=entry.depthSpan;scale=null;view.current.center = NaN; }
       setRecordedAvail(recordedOn());
       const price = bridge.current.latest?.price ?? dbg.bestBid ?? NaN;
       if (!Number.isFinite(price)) return;
@@ -379,26 +379,15 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       const top = Math.ceil((center + band / 2)/bs)*bs;
       const N = cols.length;
 
-      // Sample a bounded histogram every five seconds, never on animation frames.
-      const cutKey = `${c.pro.lowCut}:${c.pro.highCut}:${rows}:${g}`;
-      const scaleChanged = Date.now() - normAt >= 5000 || cutKey !== lastCutKey; lastCutKey = cutKey;
-      if (scaleChanged) {
-        const values: number[] = [];
-        const bookColumns=cols.filter(col=>!col.priceOnly&&!col.gap);
-        for (let ci = 0; ci < bookColumns.length; ci += Math.max(1, Math.floor(bookColumns.length / 48))) {
-          const col = bookColumns[ci]; if (!col) continue;
-          for (let r = 0; r < rows; r += 2) {
-            const value = buffer.groupedCell(col, Math.round(top / buffer.bucket) - 1 - r * g, g);
-            if (value > 0) values.push(value);
-          }
-        }
-        const sr = scaleRange(values, c.pro.lowCut, c.pro.highCut); scaleLo = sr.lo; scaleHi = sr.hi; normAt = Date.now();
-        scaleTone = balancedContrast(values, sr.lo, sr.hi, 1);
-      }
-      const tone = Math.min(3, Math.max(.2, c.intensity * scaleTone));
       // The first row lies just below `top`, so it holds the bucket that ends there.
       const topIdx0 = Math.round(top / buffer.bucket) - 1, stepMs = stepMsCur;
-      const key = `${top}:${rows}:${g}:${scaleLo}:${scaleHi}:${tone}:${c.pro.soft}:${c.pro.lowCut}:${c.pro.highCut}:${c.pro.minRow}:${c.pro.restSec}:${stepMs}:${buffer.bucket}`;
+      // Sample a bounded histogram every five seconds, never on animation frames; no range (and no colour) before the first book.
+      const cutKey = `${c.pro.lowCut}:${c.pro.highCut}:${rows}:${g}:${buffer.bucket}`;
+      if (scaleDue(scale, Date.now()) || cutKey !== lastCutKey) scale = bookScale(scale, cols, rows, topIdx0, g, c.pro.lowCut, c.pro.highCut, Date.now());
+      lastCutKey = cutKey;
+      const scaleLo = scale?.lo ?? 0, scaleHi = scale?.hi ?? 1;
+      const tone = Math.min(3, Math.max(.2, c.intensity * (scale?.tone ?? 1)));
+      const key = `${Boolean(scale)}:${top}:${rows}:${g}:${scaleLo}:${scaleHi}:${tone}:${c.pro.soft}:${c.pro.lowCut}:${c.pro.highCut}:${c.pro.minRow}:${c.pro.restSec}:${stepMs}:${buffer.bucket}`;
       const rebuild = key !== cacheKey || off.height !== rows;
       if (off.height !== rows) off.height = rows;
       const firstTime = cols[0]?.time ?? 0;
@@ -417,7 +406,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         paintedTimes[slot] = col.time; paintedKind[slot] = kind; paintedData[slot] = data;
         todo.push({ slot, col });
       }
-      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, tone, c.pro.minRow, c.pro.soft);
+      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, tone, scale ? c.pro.minRow : Infinity, c.pro.soft);
       cacheKey = key;
       lastDraw = { cols, colW, x0, top, rows, g };
       ctx.imageSmoothingEnabled = false; offCtx.imageSmoothingEnabled = false;
@@ -532,7 +521,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
         alertMarkerAt = markerEngine.markers.at(-1)?.time ?? alertMarkerAt;
       }
       Object.assign(canvas.dataset, { walls: String(wallLabels.length), wallStatuses: wallLabels.map(l => l.text.split(' · ')[2]?.replace(/^[\d.]+% away$/, 'Active') ?? 'Active').join(',') });
-      Object.assign(canvas.dataset, { rows: String(rows), bucket: String(buffer.bucket), depthSpan: String(depthSpan), columnWidth: String(colW), demo: String(demo), normalizationAt: String(normAt) });
+      Object.assign(canvas.dataset, { rows: String(rows), bucket: String(buffer.bucket), depthSpan: String(depthSpan), columnWidth: String(colW), demo: String(demo), normalizationAt: String(scale?.at ?? 0), scale: scale ? `${Math.round(scaleLo)}:${Math.round(scaleHi)}` : '' });
       const history = cols.some(col => col.bar && col.priceOnly);
       const barSec = heatCandleSeconds(c.pro.candles ? c.pro.candleSec : 0, colW, stepMs, history), candleSec = c.pro.candles ? barSec : 0;
       ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
@@ -667,8 +656,7 @@ export function Heatmap({ symbol, spec, bridge, historySource, mobile = false, f
       ctx.globalAlpha = .75; ctx.fillStyle = cBg; ctx.fillRect(lx - 5, ly - 15, lw + 10, lh + 19); ctx.globalAlpha = 1;
       for (let i = 0; i < lw; i++) { const [r, gg, bb] = heatColor(i / (lw - 1)); ctx.fillStyle = `rgb(${r},${gg},${bb})`; ctx.fillRect(lx + i, ly, 1, lh); }
       ctx.fillStyle = cMuted; ctx.textAlign = 'left';
-      ctx.fillText(compact(scaleLo), lx, ly - 3);
-      ctx.textAlign = 'right'; ctx.fillText(`${compact(scaleHi)} USDT`, lx + lw, ly - 3);
+      if (scale) { ctx.fillText(compact(scaleLo), lx, ly - 3); ctx.textAlign = 'right'; ctx.fillText(`${compact(scaleHi)} USDT`, lx + lw, ly - 3); }
 
       // ---- Right side: price-aligned order book ladder (COB) and session volume profile (SVP) ----
       if (ladderW) {
