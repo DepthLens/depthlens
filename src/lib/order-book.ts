@@ -180,7 +180,30 @@ export class OrderBookManager {
     return { source: this.source ?? 'Offline', symbol: this.symbol, state: this.state, enabled: this.enabled, bestBid, bestAsk, spread: bestBid !== null && bestAsk !== null ? bestAsk - bestBid : null, bidLevels: this.bids.levels.size, askLevels: this.asks.levels.size, totalBidSize: Math.max(0, this.bids.total), totalAskSize: Math.max(0, this.asks.total), updatesPerSecond: this.updates.length };
   }
 }
-export const orderBook = new OrderBookManager();
-/** Bybit's book beside Binance's, only while the heatmap shows both (gold). Same engine, one more topic on Bybit's trade socket. */
-export const secondBook = new OrderBookManager();
+/** The same engine shared by several tools. The heatmap chooses a book with preferSource / configure and lets go when it
+ *  closes; `keep` holds one for another tool (the order book ladder on gold) until that tool closes too. */
+export class SharedOrderBook extends OrderBookManager {
+  private readonly keeps: { symbol: string; source: ConnectionSource }[] = [];
+  private choice: { symbol: string; source: ConnectionSource } | null = null;
+  constructor(private readonly alone = false) { super(); }
+  override preferSource(symbol: string, source: ConnectionSource | null) { this.choice = source && symbol ? { symbol, source } : null; this.settle(); }
+  /** Hold `symbol`'s book on `source`; returns the release. */
+  keep(symbol: string, source: ConnectionSource) {
+    const mine = { symbol, source };
+    this.keeps.push(mine); this.settle();
+    return () => { const i = this.keeps.indexOf(mine); if (i >= 0) { this.keeps.splice(i, 1); this.settle(); } };
+  }
+  private settle() {
+    const want = this.choice ?? this.keeps.at(-1) ?? null;
+    if (this.alone) super.configure(want?.symbol ?? '', want?.source ?? null, want !== null);
+    else super.preferSource(want?.symbol ?? '', want?.source ?? null);
+  }
+  override configure(symbol: string, wanted: ConnectionSource | null, enabled: boolean) {
+    if (!this.alone) { super.configure(symbol, wanted, enabled); return; }
+    this.choice = enabled && wanted && symbol ? { symbol, source: wanted } : null; this.settle();
+  }
+}
+export const orderBook = new SharedOrderBook();
+/** Bybit's book beside Binance's, only while the heatmap or the ladder shows both (gold). Same engine, one more topic on Bybit's trade socket. */
+export const secondBook = new SharedOrderBook(true);
 if (import.meta.hot) import.meta.hot.dispose(() => { orderBook.dispose(); secondBook.dispose(); });

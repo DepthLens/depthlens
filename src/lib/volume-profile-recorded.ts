@@ -1,7 +1,8 @@
 // Recorded-trade Volume Profile for Binance BTCUSDT. Reads aggregated trade_levels (read-only RPC ob_trade_profile)
 // in fixed one-hour pages (closed pages cached, LRU) plus exact edge fragments, and stitches live Binance trades
 // strictly after the recorded cutoff so nothing is counted twice and no second is skipped.
-import { isRecordedSymbol, recorderRead, recorderSession } from './recorder-api';
+import { isRecordedTool, recorderRead, recorderSession } from './recorder-api';
+import { joinsExchanges, RECORDED_LEVEL } from './heatmap-exchange';
 
 export type Level = [price: number, buy: number, sell: number];
 export type TradeProfile = { levels: Level[]; first: number | null; cutoff: number; to: number };
@@ -9,7 +10,9 @@ export type TailTrade = { time: number; price: number; size: number; buy: number
 
 const HOUR = 3600000;
 export const RECORDED_PROFILE_LIMIT_MS = 14 * 86400000;
-export const isRecordedProfile = isRecordedSymbol;
+export const isRecordedProfile = (symbol: string) => isRecordedTool(symbol, 'profile');
+/** Finest row step: gold's recording keeps trades per 0.10 USD. */
+export const profileTick = (symbol: string, tick: number) => joinsExchanges(symbol) ? Math.max(RECORDED_LEVEL, tick) : tick;
 
 // Price bin for the server sum: the largest tick multiple at most a quarter of a profile row (exact ticks for fine rows).
 export function profileBin(step: number, tick: number): number {
@@ -30,16 +33,33 @@ export function profilePages(from: number, to: number): { from: number; to: numb
   return out;
 }
 
+// Gold's recording is read in 6-hour parts to keep the shared database quiet. The last 10 minutes always belong to the
+// open part, because one exchange can be saved a little later than the other: closed parts are final, and the whole
+// open part has one cutoff.
+const JOINED_PAGE = 6 * HOUR, SETTLE_MS = 600000;
+export function joinedProfilePages(from: number, to: number, now: number): { from: number; to: number; page: boolean }[] {
+  const out: { from: number; to: number; page: boolean }[] = [];
+  if (!(to > from)) return out;
+  const settled = Math.floor(Math.min(to, now - SETTLE_MS) / JOINED_PAGE) * JOINED_PAGE;
+  let at = from;
+  while (at < settled) { const end = Math.floor(at / JOINED_PAGE) * JOINED_PAGE + JOINED_PAGE; out.push({ from: at, to: end, page: end - at === JOINED_PAGE }); at = end; }
+  if (to > at) out.push({ from: at, to, page: false });
+  return out;
+}
+/** A moving start is rounded down, so the same parts can be used again: 1 minute on short ranges, else 5. */
+export const joinedProfileStart = (from: number, to: number) => { const step = to - from > 2 * HOUR ? 300000 : 60000; return Math.floor(from / step) * step; };
+
 type Part = { levels: Level[]; first: number | null; cutoff: number };
 const cache = new Map<string, { at: number; closed: boolean; part: Part }>();
 const inflight = new Map<string, Promise<Part>>();
 let cacheUser: string | null = null;
 
-async function fetchPart(from: number, to: number, bin: number, userId: string, symbol: string): Promise<Part> {
-  const closed = to < Date.now() - 60000;
-  const key = `${symbol}:${bin}:${from}:${to}`;
+async function fetchPart(from: number, to: number, bin: number, userId: string, symbol: string, openMs?: (cutoff: number) => number): Promise<Part> {
+  const joined = joinsExchanges(symbol), closed = to < Date.now() - (joined ? SETTLE_MS : 60000);
+  // On gold the open part keeps its name while its end moves on: live trades continue it from its cutoff.
+  const key = `${symbol}:${bin}:${from}:${joined && to >= Date.now() - 60000 ? 'open' : to}`;
   const hit = cache.get(key);
-  if (hit && (hit.closed || Date.now() - hit.at < 5000)) { cache.delete(key); cache.set(key, hit); return hit.part; }
+  if (hit && (hit.closed || Date.now() - hit.at < (openMs && joined ? openMs(hit.part.cutoff) : 5000))) { cache.delete(key); cache.set(key, hit); return hit.part; }
   const running = inflight.get(key);
   if (running) return running;
   const job = (async () => {
@@ -58,14 +78,15 @@ async function fetchPart(from: number, to: number, bin: number, userId: string, 
 }
 
 // Loads the recorded trade levels for [from,to). Requests run 24 at a time (one UTC day in a single round); failures are never cached.
-export async function loadTradeProfile(from: number, to: number, bin: number, symbol: string): Promise<TradeProfile> {
+// Gold reads 4 parts at a time; `openMs` says how long its open part is good for.
+export async function loadTradeProfile(from: number, to: number, bin: number, symbol: string, openMs?: (cutoff: number) => number): Promise<TradeProfile> {
   const session = await recorderSession();
   if (cacheUser !== session.user.id) { cache.clear(); cacheUser = session.user.id; }
   const start = Math.max(from, Date.now() - RECORDED_PROFILE_LIMIT_MS);
-  const parts = profilePages(start, to), results: Part[] = new Array(parts.length);
+  const joined = joinsExchanges(symbol), parts = joined ? joinedProfilePages(start, to, Date.now()) : profilePages(start, to), results: Part[] = new Array(parts.length);
   let next = 0;
-  const worker = async () => { while (next < parts.length) { const i = next++; const p = parts[i]; if (p) results[i] = await fetchPart(p.from, p.to, bin, session.user.id, symbol); } };
-  await Promise.all(Array.from({ length: Math.min(24, parts.length) }, worker));
+  const worker = async () => { while (next < parts.length) { const i = next++; const p = parts[i]; if (p) results[i] = await fetchPart(p.from, p.to, bin, session.user.id, symbol, openMs); } };
+  await Promise.all(Array.from({ length: Math.min(joined ? 4 : 24, parts.length) }, worker));
   const levels: Level[] = []; let first: number | null = null;
   for (const r of results) { if (!r) continue; for (const l of r.levels) levels.push(l); if (r.first !== null && (first === null || r.first < first)) first = r.first; }
   const last = results.at(-1);

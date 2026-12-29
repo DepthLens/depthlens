@@ -52,6 +52,35 @@ describe('recorder transport and pair discovery', () => {
     for (let i = 0; i < 3; i++) await expect(api.recorderRead('heatmap', 'XAUUSDT')).rejects.toThrow('unavailable');
     expect(down).toHaveBeenCalledTimes(1); expect(api.isRecordedHeatmap('XAUUSDT')).toBe(false);
   });
+  it('gold trade tools are recorded only when the service names them; one failing read leaves the others on', async () => {
+    const fetcher = vi.fn(async (input: string | URL) => { const url = String(input);
+      if (url.endsWith('/pairs')) return new Response(JSON.stringify({ pairs: [], tools: ['XAUUSDT'], heatmap: ['XAUUSDT'], exchanges: { XAUUSDT: ['binance', 'bybit'] } }));
+      return url.includes('/profile') ? new Response('{}', { status: 500 }) : new Response(JSON.stringify({ first: null, cutoff: null, minutes: [] })); });
+    vi.stubGlobal('fetch', fetcher);
+    const api = await import('@/lib/recorder-api'); await api.ensureRecordedPairs();
+    expect(api.isRecordedSymbol('XAUUSDT')).toBe(false);
+    for (const kind of ['footprint', 'cvd', 'profile'] as const) { expect(api.isRecordedTool('XAUUSDT', kind)).toBe(true); expect(api.isRecordedTool('BTCUSDT', kind)).toBe(false); }
+    await expect(api.recorderRead('profile', 'XAUUSDT')).rejects.toThrow('unavailable');
+    expect(api.isRecordedTool('XAUUSDT', 'profile')).toBe(false); expect(api.isRecordedTool('XAUUSDT', 'cvd')).toBe(true); expect(api.isRecordedHeatmap('XAUUSDT')).toBe(true);
+    await api.recorderRead('cvd', 'XAUUSDT'); await api.recorderRead('footprint', 'XAUUSDT');
+  });
+  it('gold keeps the live trades of both exchanges once each, in time order', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = String(input), t = Date.now();
+      if (url.endsWith('/pairs')) return new Response(JSON.stringify({ pairs: [], tools: ['XAUUSDT'], heatmap: ['XAUUSDT'] }));
+      if (url.includes('recent-trade')) return new Response(JSON.stringify({ result: { list: [{ execId: 'b1', time: String(t - 1000), price: '3601', size: '2', side: 'Sell' }, { execId: 'b0', time: String(t - 200000), price: '3601', size: '9', side: 'Sell' }] } }));
+      return new Response(JSON.stringify(url.includes('fromId') ? [] : [{ a: 1, p: '3600', q: '1', T: t - 80000, m: false }, { a: 2, p: '3600', q: '4', T: t - 500, m: true }]));
+    }));
+    const api = await import('@/lib/recorder-api'); await api.ensureRecordedPairs();
+    const store = await import('@/lib/footprint-store'), now = Date.now();
+    const live = (exchange: 'binance' | 'bybit', tradeId: string, time: number, size: number) => store.addFootprintTrade('XAUUSDT', { price: 3600, time, size, side: 'Buy', exchange, tradeId, source: 'trade', direction: 0 }, .01);
+    live('binance', '2', now - 500, 4); live('bybit', 'b1', now - 1000, 2); live('bybit', 'b2', now, 7);
+    expect(store.recordedTail('bybit', 'XAUUSDT').trades.map(t => t.size)).toEqual([2, 4, 7]);
+    const stop = store.fillRecordedTails('XAUUSDT'); for (let i = 0; i < 50; i++) await new Promise(r => setTimeout(r, 1));
+    const tail = store.recordedTail('binance', 'XAUUSDT');
+    expect(tail.trades.map(t => t.size)).toEqual([1, 2, 4, 7]); expect(tail.start).toBeLessThanOrEqual(now - 79000);
+    live('binance', '3', now + 5, 3); expect(store.recordedTail('binance', 'XAUUSDT').trades.at(-1)!.size).toBe(3); stop();
+  });
   it('Bybit history is offered only when the service names it, and its failure leaves Binance history on', async () => {
     const api = await import('@/lib/recorder-api');
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ pairs: [], heatmap: ['XAUUSDT', 'PAXGUSDT'], exchanges: { XAUUSDT: ['binance', 'bybit'] } })))); await api.ensureRecordedPairs();

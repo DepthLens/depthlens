@@ -54,17 +54,17 @@ export function priceDiagnostics(source: TradeSource | 'poll') {
 }
 if (typeof window !== 'undefined') (window as any).depthLensStats = () => ({ binance: sourceStats('binance'), bybit: sourceStats('bybit'), offsets: { ...offsets } });
 
-// ---- Heatmap of a chosen exchange: its trades keep arriving whatever exchange Auto picked for the price.
-export type HeldTrade = { price: number; time: number; size?: number; side?: 'Buy' | 'Sell'; tradeCount: number };
+// ---- Trades of chosen exchanges (the heatmap, and every tool on gold): they keep arriving whatever exchange Auto picked for the price.
+export type HeldTrade = { price: number; time: number; size?: number; side?: 'Buy' | 'Sell'; tradeCount: number; eventTime?: number; receivedAt?: number; tradeId?: string };
 type Hold = { symbol: string; sources: readonly TradeSource[]; onTrade: (source: TradeSource, tick: HeldTrade) => void };
-let hold: Hold | null = null;
+const holds = new Set<Hold>();
 const holdListeners = new Set<() => void>();
-const isHeld = (symbol: string, source: TradeSource) => hold?.symbol === symbol && hold.sources.includes(source);
-/** One holder at a time (the heatmap on screen). The live price, its source and its statistics are not affected. */
+const isHeld = (symbol: string, source: TradeSource) => { for (const h of holds) if (h.symbol === symbol && h.sources.includes(source)) return true; return false; };
+/** Every holder gets each trade of its exchanges exactly once. The live price, its source and its statistics are not affected. */
 export function holdTradeSources(symbol: string, sources: readonly TradeSource[], onTrade: Hold['onTrade']): () => void {
   const mine: Hold = { symbol, sources, onTrade };
-  hold = mine; for (const fn of holdListeners) fn();
-  return () => { if (hold !== mine) return; hold = null; for (const fn of holdListeners) fn(); };
+  holds.add(mine); for (const fn of holdListeners) fn();
+  return () => { if (holds.delete(mine)) for (const fn of holdListeners) fn(); };
 }
 
 const BYBIT_INTERVAL: Record<string, string> = { '1m': '1', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '4h': '240', '1d': 'D' };
@@ -90,7 +90,7 @@ export function livePriceStream(symbol: string, onPrice: (tick: LivePrice) => vo
     const receivedAt = Date.now();
     const latency = Math.round(receivedAt + clockOffset(source) - eventTime);
     record(source, latency, receivedAt);
-    if (isHeld(symbol, source)) hold!.onTrade(source, { price, time, tradeCount, ...(size === undefined ? {} : { size }), ...(side === undefined ? {} : { side }) });
+    for (const h of holds) if (h.symbol === symbol && h.sources.includes(source)) h.onTrade(source, { price, time, tradeCount, eventTime, receivedAt, ...(size === undefined ? {} : { size }), ...(side === undefined ? {} : { side }), ...(tradeId === undefined ? {} : { tradeId }) });
     if (mode !== 'auto' && source === mode && current !== mode) { select(mode); release(mode === 'binance' ? 'bybit' : 'binance'); }
     if (current === null) select(source); // Auto: first source to trade drives the price while comparing.
     if (source !== current) return;
@@ -160,7 +160,7 @@ export function livePriceStream(symbol: string, onPrice: (tick: LivePrice) => vo
     }
   };
   const close = (source: TradeSource) => { stopFns[source]?.(); delete stopFns[source]; };
-  // The exchange the price does not need is closed, unless the heatmap still shows its trades.
+  // The exchange the price does not need is closed, unless the heatmap or a tool still uses its trades.
   const release = (source: TradeSource) => { if (!isHeld(symbol, source)) close(source); };
   const applyHold = () => {
     if (stopped) return;

@@ -7,6 +7,7 @@ import { parsePopoutQuery, isSyncMessage, SYNC_CHANNEL } from '@/lib/popout';
 import { readSavedTheme, applyTheme } from '@/lib/themes';
 import { STORAGE_KEY } from '@/lib/terminal-state';
 import type { TradeSource } from '@/lib/live-price';
+import { joinsExchanges } from '@/lib/heatmap-exchange';
 import { getToolEntitlement } from '@/lib/entitlement.functions';
 import { FREE, hasToolAccess } from '@/lib/membership';
 import { useToolEntitlement } from '@/hooks/use-tool-entitlement';
@@ -52,7 +53,7 @@ function PressurePage() {
   }, []);
   return <div className="flex h-dvh flex-col overflow-y-auto bg-t-bg text-t-text">
     <header className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-t-border bg-t-panel px-3 py-1 text-xs">
-      <strong>Pressure</strong><span className="text-t-muted">{symbol} · {minutes}m · {source === 'bybit' ? 'Bybit' : 'Binance'}</span>
+      <strong>Pressure</strong><span className="text-t-muted">{symbol} · {minutes}m{joinsExchanges(symbol) ? '' : ` · ${source === 'bybit' ? 'Bybit' : 'Binance'}`}</span>
       <span className={`ml-auto ${status === 'Live' && allowed ? 'text-t-up' : 'text-t-warning'}`} role="status">● {allowed ? status : 'Locked'}</span>
       <Button variant="ghost" size="icon" aria-label={follow ? 'Lock to this pair' : 'Follow the main window'} title={follow ? 'Lock to this pair' : 'Follow the main window'} onClick={() => { const next = !follow; followRef.current = next; setFollow(next); if (next) channelRef.current?.postMessage({ type: 'hello', tool: 'Price Pressure' }); }} className="size-6 text-t-muted">{follow ? <LockOpen /> : <Lock className="text-t-accent" />}</Button>
     </header>

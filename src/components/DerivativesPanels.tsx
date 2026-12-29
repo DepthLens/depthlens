@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { Bar, useHandoff } from '@/components/ui/handoff';
+import { joinsExchanges } from '@/lib/heatmap-exchange';
 import { premiumIndexUrl, fundingHistoryUrl, openInterestUrl, oiHistoryUrl, parsePremium, parseFundingHistory, parseOiHistory, formatRate, payer, premium, countdown, oiChange, compactUsd, compactNum, fundingInterval, rate8h, rateYear, fundingRank, rankText, USUAL_RATE_8H, bybitTickerUrl, parseBybitTicker, oiMoves, moveRank, hourReading, OI_PERIODS, type BybitTicker, type OiMove, type FundingNow, type FundingPoint, type OiPoint, type OiPeriod } from '@/lib/derivatives-data';
 
 const OI_PERIOD_KEY = 'depthlens.oi.period';
@@ -72,7 +73,7 @@ function FundingCard({ symbol, count, onClose }: { symbol: string; count: number
       {hours && hours !== 8 && <Row k="Same as per 8h" v={formatRate(rate8h(now.rate, hours))} color={tone(now.rate)}/>}
       {hours && <Row k="Cost per year" v={yearly(rateYear(now.rate, hours))}/>}
       {rank !== null && <Row k="Compared" v={rankText(rank, month)}/>}
-      {bybit && <Row k={`Bybit · every ${bybit.hours}h`} v={formatRate(bybit.rate)} color={tone(bybit.rate)}/>}
+      {bybit && <Row k={`${joinsExchanges(symbol) ? 'Second exchange' : 'Bybit'} · every ${bybit.hours}h`} v={formatRate(bybit.rate)} color={tone(bybit.rate)}/>}
       <Row k="Mark price" v={fmtPrice(now.mark)}/>
       <Row k="Index price" v={fmtPrice(now.index)}/>
       {pr && <Row k="Premium" v={`${pr.diff >= 0 ? '+' : ''}${fmtPrice(pr.diff)} (${pct(pr.pct)})`} color={tone(pr.diff)}/>}
@@ -131,7 +132,7 @@ function OiCard({ symbol, onClose }: { symbol: string; onClose: () => void }) {
       <Row k="1h change" v={pct(ch1)} color={ch1 == null ? undefined : tone(ch1)}/>
       <Row k="24h change" v={pct(ch24)} color={ch24 == null ? undefined : tone(ch24)}/>
       {reading && <Row k="1h with price" v={reading}/>}
-      {bybit && Number.isFinite(bybit.contracts) && <Row k="Bybit" v={`${compactNum(bybit.contracts)} ${base}`}/>}
+      {bybit && Number.isFinite(bybit.contracts) && <Row k={joinsExchanges(symbol) ? 'Second exchange' : 'Bybit'} v={`${compactNum(bybit.contracts)} ${base}`}/>}
     </>}</CardBars>}
     <div className="mt-1.5 flex gap-1">{OI_PERIODS.map(p => <button key={p} onClick={() => pick(p)} className={`h-7 flex-1 border text-[10px] ${p === period ? 'border-[var(--t-accent,#eab308)] text-white' : 'border-white/10 text-white/50 hover:text-white'}`}>{p}</button>)}</div>
     <Spark data={hist}/>

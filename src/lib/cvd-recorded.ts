@@ -5,8 +5,9 @@
 import { deltaBar, type DeltaBar } from './cvd-data';
 import type { TailTrade } from './footprint-recorded';
 
-import { isRecordedSymbol, recorderRead, recorderSession } from './recorder-api';
-export const isRecordedCvd = isRecordedSymbol;
+import { isRecordedTool, recorderRead, recorderSession } from './recorder-api';
+import { joinsExchanges } from './heatmap-exchange';
+export const isRecordedCvd = (symbol: string) => isRecordedTool(symbol, 'cvd');
 export const CVD_PAGE_MS = 6 * 3600000, CVD_MAX_PAGES = 36;
 const OPEN_REFRESH_MS = 20000;
 
@@ -15,11 +16,13 @@ export type CvdMinute = [number, number, number, number];
 export type CvdPage = { from: number; to: number; at: number; closed: boolean; first: number | null; cutoff: number | null; minutes: Map<number, CvdMinute> };
 export type RawCvd = { first: string | null; cutoff: string | null; minutes: [number, number, number, number, number][] };
 
-export function parseCvdPage(raw: RawCvd | null, from: number, to: number, now = Date.now()): CvdPage {
+export function parseCvdPage(raw: RawCvd | null, from: number, to: number, now = Date.now(), settle = 0): CvdPage {
   const minutes = new Map<number, CvdMinute>();
   for (const r of raw?.minutes ?? []) minutes.set(Number(r[0]), [Number(r[1]), Number(r[2]), Number(r[3]), Number(r[4])]);
   const time = (v: string | null | undefined) => { const t = v ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : null; };
-  return { from, to, at: now, closed: to < now - 60000, first: time(raw?.first), cutoff: time(raw?.cutoff), minutes };
+  const cutoff = time(raw?.cutoff);
+  // Of two exchanges one can be saved later: until then a finished page is not final (for at most `settle`).
+  return { from, to, at: now, closed: to < now - 60000 && !(cutoff !== null && cutoff < to && now < to + settle), first: time(raw?.first), cutoff, minutes };
 }
 
 const pages = new Map<string, CvdPage>();
@@ -39,7 +42,7 @@ export function cvdPagesFor(from: number, to: number): number[] {
   for (let i = Math.floor(from / CVD_PAGE_MS); i * CVD_PAGE_MS < to; i++) out.push(i);
   return out.slice(-CVD_MAX_PAGES); // never request more pages than the cache keeps
 }
-const needsLoad = (p: CvdPage | null, now = Date.now()) => !p || (!p.closed && now - p.at >= OPEN_REFRESH_MS);
+const needsLoad = (p: CvdPage | null, every = OPEN_REFRESH_MS, now = Date.now()) => !p || (!p.closed && now - p.at >= every);
 
 export function loadCvdPage(index: number, symbol: string): Promise<CvdPage> {
   const key = `${symbol}:${index}`;
@@ -50,7 +53,7 @@ export function loadCvdPage(index: number, symbol: string): Promise<CvdPage> {
     const from = index * CVD_PAGE_MS, to = from + CVD_PAGE_MS;
     const data = await recorderRead<RawCvd>('cvd', symbol, { from, to });
     if (!data) throw new Error('Recorded CVD returned no response');
-    const page = parseCvdPage(data as RawCvd, from, to);
+    const page = parseCvdPage(data as RawCvd, from, to, Date.now(), joinsExchanges(symbol) ? 600000 : 0);
     putCvdPage(index, page, symbol); errors.delete(symbol);
     return page;
   })().catch(e => { errors.set(symbol, { at: Date.now(), message: e instanceof Error ? e.message : String(e) }); throw e; }).finally(() => inflight.delete(key));
@@ -58,8 +61,9 @@ export function loadCvdPage(index: number, symbol: string): Promise<CvdPage> {
   return job;
 }
 /** Load missing or stale pages (3 in parallel); resolves true when anything new arrived. */
-export async function ensureCvdPages(indexes: number[], symbol: string): Promise<boolean> {
-  const todo = indexes.filter(i => needsLoad(peekCvdPage(i, symbol)) && !inflight.has(`${symbol}:${i}`));
+export async function ensureCvdPages(indexes: number[], symbol: string, every?: (page: CvdPage) => number): Promise<boolean> {
+  const due = (page: CvdPage | null) => needsLoad(page, page && every ? every(page) : OPEN_REFRESH_MS);
+  const todo = indexes.filter(i => due(peekCvdPage(i, symbol)) && !inflight.has(`${symbol}:${i}`));
   if (!todo.length || cvdRecordedError(Date.now(), symbol)) return false;
   let changed = false;
   for (let i = 0; i < todo.length; i += 3) {

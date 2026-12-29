@@ -3,6 +3,7 @@
 // Fills with the same exchange, side and millisecond are treated as one order. That is an estimate: two traders
 // hitting the same side in the same millisecond count as one.
 import { clockOffset, type LivePrice, type TradeSource } from './live-price';
+import { JOINED_EXCHANGES, joinsExchanges } from './heatmap-exchange';
 
 export type TakerSide = 'Buy' | 'Sell';
 export type Fill = { time: number; price: number; size: number; side: TakerSide; fills?: number };
@@ -25,8 +26,9 @@ export const sizeBucket = (notional: number) => { let i = 0; while (i < SIZE_STE
 export type SizeUnit = 'USDT' | 'coin';
 type MinuteBuckets = { quote: number[]; coin: number[] };
 type Second = { buy: number; sell: number; orders: number };
-/** `runStart` is where the current unbroken stretch of trades began; `broken` says that an earlier stretch ended. */
-export type FlowStore = { since: number | null; runStart: number | null; last: number; broken: boolean; open: TakerOrder | null; minutes: Map<number, MinuteBuckets>; seconds: Map<number, Second>; recent: Fill[]; listeners: Set<() => void> };
+/** `runStart` is where the current unbroken stretch of trades began; `broken` says that an earlier stretch ended.
+ * `lead` (two exchanges read as one) holds one exchange's own last trades, for anything that compares prices. */
+export type FlowStore = { lead?: Fill[]; since: number | null; runStart: number | null; last: number; broken: boolean; open: TakerOrder | null; minutes: Map<number, MinuteBuckets>; seconds: Map<number, Second>; recent: Fill[]; listeners: Set<() => void> };
 const KEEP_MINUTES = 1440, KEEP_SECONDS = 3600, KEEP_RECENT_MS = 60000, MAX_RECENT = 20000, SILENCE_MS = 180000;
 export const createFlowStore = (): FlowStore => ({ since: null, runStart: null, last: -Infinity, broken: false, open: null, minutes: new Map(), seconds: new Map(), recent: [], listeners: new Set() });
 const minuteOf = (time: number) => Math.floor(time / 60000) * 60000;
@@ -103,18 +105,45 @@ export function flowSpeed(store: FlowStore, now: number, windowSec = 10): FlowSp
 export function absorbed(store: FlowStore, now: number, windowSec = 30): TakerSide | null {
   const f = flowSpeed(store, now, windowSec);
   if (!f.ready || f.rank === null || f.rank < .9 || f.buyShare === null || Math.abs(f.buyShare - .5) < .15) return null;
-  const from = (Math.floor(now / 1000) - windowSec + 1) * 1000, fills = store.recent.filter(x => x.time >= from);
+  const from = (Math.floor(now / 1000) - windowSec + 1) * 1000, fills = (store.lead ?? store.recent).filter(x => x.time >= from);
   const a = fills[0], b = fills.at(-1);
   if (!a || !b) return null;
   const move = b.price - a.price;
   return f.buyShare > .5 ? (move <= 0 ? 'Buy' : null) : move >= 0 ? 'Sell' : null;
 }
 
+const add = (x: readonly number[], y: readonly number[]) => x.map((v, i) => v + (y[i] ?? 0));
+const byTime = (a: readonly Fill[], b: readonly Fill[]) => {
+  const out: Fill[] = []; let i = 0, j = 0;
+  while (i < a.length || j < b.length) { const x = a[i], y = b[j]; if (x && (!y || x.time <= y.time)) { out.push(x); i++; } else if (y) { out.push(y); j++; } }
+  return out;
+};
+/** Two exchanges' trades read as one, without copying them into a third store: orders are put together per exchange first,
+ * then the totals add up. Sizes per minute start where both are there. An exchange that has been silent for three minutes
+ * no longer holds the speed back; the other one goes on alone. */
+export function joinFlows(a: FlowStore, b: FlowStore, now = Date.now()): FlowStore {
+  if (a.since === null) return b;
+  if (b.since === null) return a;
+  const since = Math.max(a.since, b.since), quiet = (s: FlowStore) => now - s.last > SILENCE_MS;
+  const minutes = new Map<number, MinuteBuckets>(), seconds = new Map<number, Second>(a.seconds);
+  for (const s of [a, b]) for (const [t, m] of s.minutes) { if (t < minuteOf(since)) continue; const o = minutes.get(t); minutes.set(t, o ? { quote: add(o.quote, m.quote), coin: add(o.coin, m.coin) } : m); }
+  for (const [t, s] of b.seconds) { const o = seconds.get(t); seconds.set(t, o ? { buy: o.buy + s.buy, sell: o.sell + s.sell, orders: o.orders + s.orders } : s); }
+  const runs = quiet(a) !== quiet(b) ? [quiet(a) ? b.runStart : a.runStart] : [a.runStart, b.runStart];
+  const runStart = runs.some(r => r === null) ? null : Math.max(...runs as number[]);
+  let recent: Fill[] | null = null;
+  return { since, runStart, last: Math.max(a.last, b.last), broken: a.broken || b.broken, open: null, minutes, seconds, get recent() { return recent ??= byTime(a.recent, b.recent); }, lead: quiet(a) && !quiet(b) ? b.recent : a.recent, listeners: new Set() };
+}
+
 const stores = new Map<string, FlowStore>();
 const latest = new Map<string, TradeSource>();
-let active: FlowStore | null = null;
+/** Stores that are filling now: one exchange, or both on gold. */
+const active = new Set<FlowStore>();
+let activeSymbol = '';
+const stopRuns = () => { for (const s of active) breakRun(s); active.clear(); };
+/** The trades of a coin as the tools read them: both exchanges together on gold, else the exchange asked for. */
+export const flowOf = (source: TradeSource, symbol: string, now = Date.now()) => joinsExchanges(symbol) ? joinFlows(flowStore('binance', symbol), flowStore('bybit', symbol), now) : flowStore(source, symbol);
 /** The store the shown trades of a coin are going into right now, whichever exchange that is. */
-export const latestFlow = (symbol: string) => { const source = latest.get(symbol); return source ? flowStore(source, symbol) : null; };
+export const latestFlow = (symbol: string) => { const source = latest.get(symbol); return source ? flowOf(source, symbol) : null; };
 /** Exchange time now for the coin's shown trades, so a wrong computer clock does not empty the last seconds. */
 export const flowNow = (symbol: string) => { const source = latest.get(symbol); return Date.now() + (source ? clockOffset(source) : 0); };
 export function flowStore(source: TradeSource, symbol: string): FlowStore {
@@ -123,11 +152,13 @@ export function flowStore(source: TradeSource, symbol: string): FlowStore {
   return s;
 }
 export function addFlowTrade(symbol: string, t: LivePrice) {
-  if (t.source !== 'trade' || !t.exchange || !t.side || t.size === undefined) { if (t.source !== 'trade' && active) { breakRun(active); active = null; } return; }
+  if (t.source !== 'trade' || !t.exchange || !t.side || t.size === undefined) { if (t.source !== 'trade') stopRuns(); return; }
   const store = flowStore(t.exchange, symbol);
-  if (active !== store) { if (active) breakRun(active); active = store; }
+  // Another coin or another exchange leaves a hole in what was filling; on gold the two exchanges fill side by side.
+  if (activeSymbol !== symbol || (!active.has(store) && !joinsExchanges(symbol))) stopRuns();
+  activeSymbol = symbol; active.add(store);
   latest.set(symbol, t.exchange);
   addFill(store, { time: t.time, price: t.price, size: t.size, side: t.side, fills: t.tradeCount ?? 1 });
   for (const fn of store.listeners) fn();
 }
-export function subscribeFlow(source: TradeSource, symbol: string, fn: () => void) { const s = flowStore(source, symbol); s.listeners.add(fn); return () => { s.listeners.delete(fn); }; }
+export function subscribeFlow(source: TradeSource, symbol: string, fn: () => void) { const list = (joinsExchanges(symbol) ? JOINED_EXCHANGES : [source]).map(x => flowStore(x, symbol)); for (const s of list) s.listeners.add(fn); return () => { for (const s of list) s.listeners.delete(fn); }; }

@@ -3,7 +3,7 @@
 import { supabase } from '@/integrations/supabase/client';
 export type HistoryKind = 'heatmap' | 'footprint' | 'cvd' | 'profile' | 'status';
 const listeners = new Set<() => void>();
-let pairs = new Set<string>(), heatmapPairs = new Set<string>(), bybitPairs = new Set<string>(), disabled = new Set<string>(), user: string | null = null;
+let pairs = new Set<string>(), toolPairs = new Set<string>(), heatmapPairs = new Set<string>(), bybitPairs = new Set<string>(), disabled = new Set<string>(), user: string | null = null;
 let discovered = false, discovery: Promise<void> | null = null, unavailable = false;
 let watching = false, generation = 0;
 const requests = new Map<string, Set<AbortController>>();
@@ -13,6 +13,12 @@ export const recorderBaseUrl = () => (import.meta.env['VITE_RECORDER_URL'] ?? ''
 const publish = () => { for (const fn of listeners) fn(); };
 export const subscribeRecorder = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 export const isRecordedSymbol = (symbol: string) => !unavailable && pairs.has(symbol) && !disabled.has(symbol);
+// Where a small recorder serves the trade tools (`tools` in /pairs), each tool's reading fails on its own:
+// the heatmap and the other tools go on.
+export type ToolKind = 'footprint' | 'cvd' | 'profile';
+const TOOL_KINDS: readonly string[] = ['footprint', 'cvd', 'profile'];
+const toolKey = (symbol: string, kind: string) => `${symbol}:${kind}`;
+export const isRecordedTool = (symbol: string, kind: ToolKind) => isRecordedSymbol(symbol) || (!unavailable && toolPairs.has(symbol) && !disabled.has(symbol) && !disabled.has(toolKey(symbol, kind)));
 // The heatmap can have more pairs than the other tools: a small recorder keeps the book and 5 s trade totals only.
 export const isRecordedHeatmap = (symbol: string) => isRecordedSymbol(symbol) || (!unavailable && heatmapPairs.has(symbol) && !disabled.has(symbol) && !(bybitPairs.has(symbol) && disabled.has(bookKey(symbol, 'binance')) && disabled.has(bookKey(symbol, 'bybit'))));
 // Where two exchanges are recorded each one's book fails on its own: the heatmap goes on with the other.
@@ -24,7 +30,7 @@ export const recorderDiscoveryReady = () => discovered || !recorderBaseUrl();
 export class HistoryUnavailable extends Error { constructor() { super('Recorded history unavailable; live data continues'); } }
 function resetSession(id: string | null) {
   if (id === user) return;
-  user = id; generation++; pairs.clear(); heatmapPairs.clear(); bybitPairs.clear(); disabled.clear(); discovered = false; discovery = null; unavailable = false;
+  user = id; generation++; pairs.clear(); toolPairs.clear(); heatmapPairs.clear(); bybitPairs.clear(); disabled.clear(); discovered = false; discovery = null; unavailable = false;
   for (const set of requests.values()) for (const controller of set) controller.abort();
   publish();
 }
@@ -43,7 +49,7 @@ export async function recorderSession() {
   return data.session;
 }
 async function request<T>(path: string, params: Record<string, string | number>, symbol: string, lease = releases.get(symbol) ?? 0): Promise<T> {
-  const base = recorderBaseUrl(), fault = params['exchange'] === 'bybit' ? bookKey(symbol, 'bybit') : path === 'heatmap' && bybitPairs.has(symbol) ? bookKey(symbol, 'binance') : symbol;
+  const base = recorderBaseUrl(), fault = toolPairs.has(symbol) && !pairs.has(symbol) && TOOL_KINDS.includes(path) ? toolKey(symbol, path) : params['exchange'] === 'bybit' ? bookKey(symbol, 'bybit') : path === 'heatmap' && bybitPairs.has(symbol) ? bookKey(symbol, 'binance') : symbol;
   if (!base || unavailable || disabled.has(symbol) || disabled.has(fault)) throw new HistoryUnavailable();
   const session = await recorderSession(), epoch = generation;
   if (lease !== (releases.get(symbol) ?? 0) || unavailable || disabled.has(symbol) || disabled.has(fault)) throw new HistoryUnavailable();
@@ -74,9 +80,9 @@ export async function ensureRecordedPairs(): Promise<void> {
   const epoch = generation;
   const job = (async () => {
     try {
-      const body = await request<{ pairs: string[]; heatmap?: string[]; exchanges?: Record<string, string[]> }>('pairs', {}, '');
+      const body = await request<{ pairs: string[]; tools?: string[]; heatmap?: string[]; exchanges?: Record<string, string[]> }>('pairs', {}, '');
       const valid = (list: string[]) => new Set(list.filter(s => typeof s === 'string' && /^[A-Z0-9]+USDT$/.test(s)));
-      if (epoch === generation) { pairs = valid(body.pairs); heatmapPairs = valid(Array.isArray(body.heatmap) ? body.heatmap : []); bybitPairs = valid(Object.entries(body.exchanges ?? {}).filter(([, list]) => Array.isArray(list) && list.includes('bybit')).map(([symbol]) => symbol)); }
+      if (epoch === generation) { pairs = valid(body.pairs); toolPairs = valid(Array.isArray(body.tools) ? body.tools : []); heatmapPairs = valid(Array.isArray(body.heatmap) ? body.heatmap : []); bybitPairs = valid(Object.entries(body.exchanges ?? {}).filter(([, list]) => Array.isArray(list) && list.includes('bybit')).map(([symbol]) => symbol)); }
     } catch { /* quiet live-only fallback, no retry loop */ }
     finally { if (epoch === generation) { discovered = true; publish(); } }
   })().finally(() => { if (discovery === job) discovery = null; });
@@ -86,7 +92,7 @@ export async function ensureRecordedPairs(): Promise<void> {
 export async function recorderRead<T>(kind: HistoryKind, symbol: string, params: Record<string, string | number> = {}): Promise<T> {
   const lease = releases.get(symbol) ?? 0;
   await ensureRecordedPairs();
-  const recorded = kind === 'heatmap' || kind === 'status' ? isRecordedHeatmap(symbol) : isRecordedSymbol(symbol);
+  const recorded = kind === 'heatmap' || kind === 'status' ? isRecordedHeatmap(symbol) : isRecordedTool(symbol, kind);
   if (!recorded || lease !== (releases.get(symbol) ?? 0)) throw new HistoryUnavailable();
   return request<T>(kind, { symbol, ...params }, symbol, lease);
 }

@@ -2,8 +2,9 @@ import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { X, Crosshair } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
-import { orderBook } from '@/lib/order-book';
-import { flowNow, flowStore } from '@/lib/taker-orders';
+import { orderBook, secondBook } from '@/lib/order-book';
+import { joinLevels, joinsExchanges, pickBooks } from '@/lib/heatmap-exchange';
+import { flowNow, flowOf as flowFrom, flowStore } from '@/lib/taker-orders';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
 import { toolDemoEnabled } from '@/lib/tool-demo';
 import type { TradeBridge } from '@/components/LiveQuote';
@@ -30,11 +31,20 @@ export function DomLadder({ symbol, spec, bridge, mobile, onClose, floating = fa
   const recenter = () => { scroll.current = 0; setScrolled(false); };
   useEffect(() => { recenter(); }, [symbol]);
 
+  // Gold's ladder adds up both exchanges' books, whichever one Auto picked for the price.
+  useEffect(() => {
+    if (!joinsExchanges(symbol) || toolDemoEnabled()) return;
+    const releases = [orderBook.keep(symbol, 'binance'), secondBook.keep(symbol, 'bybit')];
+    return () => { for (const release of releases) release(); };
+  }, [symbol]);
+
   useEffect(() => {
     const canvas = canvasRef.current, wrap = wrapRef.current, root = rootRef.current;
     if (!canvas || !wrap || !root) return;
     const demo = toolDemoEnabled();
     const fake = demo ? demoBook(demoPrice(symbol), spec.minMove) : null;
+    const both = !demo && joinsExchanges(symbol);
+    let leadAt = Date.now();
     let frame = 0, last = 0, multiple = 0, key = '', dir = 0, label = '';
     let prev = new Map<string, number>(); const flashUntil = new Map<string, number>();
     let past: RowSizes[] = [], traded = new Map<string, number>(), recent = new Map<string, number>(), flowAt = 0, flowKey = '', known = false;
@@ -43,11 +53,17 @@ export function DomLadder({ symbol, spec, bridge, mobile, onClose, floating = fa
       if (now - last < 100 || pausedRef.current) return;
       last = now;
       const s = settingsRef.current, rowH = mobile ? 24 : 20, n = s.rows;
-      const dbg = orderBook.debug();
-      const synced = demo || dbg.state === 'Synced';
-      const bidsMap = fake?.bids ?? orderBook.bids.levels, asksMap = fake?.asks ?? orderBook.asks.levels;
+      const ready = (b: ReturnType<typeof orderBook.debug>, source: string) => b.symbol === symbol && b.source === source && b.state === 'Synced' && b.bestBid !== null && b.bestAsk !== null;
+      const first = orderBook.debug(), second = both ? secondBook.debug() : null;
+      const firstOk = both && ready(first, 'binance'); if (firstOk) leadAt = Date.now();
+      const pick = second ? pickBooks(firstOk, ready(second, 'bybit'), leadAt, Date.now()) : null;
+      const book = pick?.lead === 'bybit' ? secondBook : orderBook, joined = pick !== null && pick.shown.length > 1;
+      const dbg = pick?.lead === 'bybit' && second ? second : first;
+      const synced = demo || (pick ? pick.synced : dbg.state === 'Synced');
+      const bidsMap = fake?.bids ?? (joined ? joinLevels(orderBook.bids.levels, secondBook.bids.levels) : book.bids.levels);
+      const asksMap = fake?.asks ?? (joined ? joinLevels(orderBook.asks.levels, secondBook.asks.levels) : book.asks.levels);
       const bestBid = demo ? Math.max(...fake!.bids.keys()) : dbg.bestBid, bestAsk = demo ? Math.min(...fake!.asks.keys()) : dbg.bestAsk;
-      const srcName = demo ? 'Demo' : dbg.source === 'bybit' ? 'Bybit' : dbg.source === 'binance' ? 'Binance' : dbg.source;
+      const srcName = demo ? 'Demo' : both ? 'Order book' : dbg.source === 'bybit' ? 'Bybit' : dbg.source === 'binance' ? 'Binance' : dbg.source;
       const nextKey = `${srcName}:${symbol}`;
       if (nextKey !== key) { key = nextKey; prev = new Map(); flashUntil.clear(); multiple = 0; }
       const tick = bridge.current.latest;
@@ -67,7 +83,7 @@ export function DomLadder({ symbol, spec, bridge, mobile, onClose, floating = fa
       if (h.ask) h.ask.textContent = fmt(bestAsk);
       if (h.mid) h.mid.textContent = fmt(mid);
       if (h.sync) h.sync.style.display = synced ? 'none' : 'flex';
-      if (h.note) h.note.textContent = `Order book from ${srcName} only${s.flow ? ' · beside each side: traded 60 s, orders added + / pulled − 10 s' : ''}`;
+      if (h.note) h.note.textContent = `${both ? '' : `Order book from ${srcName} only`}${s.flow ? `${both ? 'Beside' : ' · beside'} each side: traded 60 s, orders added + / pulled − 10 s` : ''}`;
       // Canvas sizing
       const dpr = window.devicePixelRatio || 1, W = wrap.clientWidth, H = wrap.clientHeight;
       if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); canvas.style.width = `${W}px`; canvas.style.height = `${H}px`; }
@@ -85,7 +101,7 @@ export function DomLadder({ symbol, spec, bridge, mobile, onClose, floating = fa
       if (h.imbText) h.imbText.textContent = `${Math.round(bidShare * 100)}% / ${100 - Math.round(bidShare * 100)}%`;
       const med = median(all);
       // Traded and added / pulled per row. Rows live on a fixed grid, so an earlier book compares row by row.
-      const wall = Date.now(), fk0 = `${key}:${row}`;
+      const wall = Date.now(), fk0 = `${key}:${row}:${pick?.shown.join() ?? ''}`;
       if (s.flow) {
         if (fk0 !== flowKey) { flowKey = fk0; past = []; flowAt = 0; }
         if (synced && wall - flowAt >= 500) {
@@ -94,8 +110,8 @@ export function DomLadder({ symbol, spec, bridge, mobile, onClose, floating = fa
           for (let i = 0; i < n; i++) { sizes.set(rowKey(true, L.bidStart - i), L.bidCoin[i] ?? 0); sizes.set(rowKey(false, L.askStart + i), L.askCoin[i] ?? 0); }
           past.push({ time: wall, coin: sizes });
           while (past.length > 1 && past[1]!.time <= wall - DOM_CHANGE_MS) past.shift();
-          const flow = demo ? demoDomFlow(L, wall) : null, store = tick?.exchange && tick.exchange === dbg.source ? flowStore(tick.exchange, symbol) : null, shift = store ? flowNow(symbol) - Date.now() : 0;
-          // Trades and book must come from the same exchange, or the numbers would not belong together.
+          const flow = demo ? demoDomFlow(L, wall) : null, store = pick ? joined ? flowFrom('binance', symbol) : flowStore(pick.lead, symbol) : tick?.exchange && tick.exchange === dbg.source ? flowStore(tick.exchange, symbol) : null, shift = store ? flowNow(symbol) - Date.now() : 0;
+          // Trades and book must come from the same exchange (gold: the same exchanges), or the numbers would not belong together.
           const fills = flow?.fills ?? store?.recent ?? [];
           if (flow) past = [flow.before];
           traded = tradedRows(fills, row, wall - DOM_TRADED_MS + shift); recent = tradedRows(fills, row, (past[0]?.time ?? wall) + shift);

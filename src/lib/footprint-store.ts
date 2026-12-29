@@ -2,7 +2,9 @@
 import { type MinuteStats, addLiveTrade, addSegment, addTrade, createStore, isCovered, lastGap, liveCandleExchange, mergeSegments, prune, DAY, type FootprintStore } from './footprint-data';
 import { marketStream } from './market-stream';
 import type { LivePrice, TradeSource } from './live-price';
-import { isRecordedFootprint, type TailTrade } from './footprint-recorded';
+import type { TailTrade } from './footprint-recorded';
+import { isRecordedTool } from './recorder-api';
+import { JOINED_EXCHANGES, joinsExchanges } from './heatmap-exchange';
 
 const DB_NAME = 'depthlens-footprint', DB_STORE = 'buffers';
 const stores = new Map<string, FootprintStore>();
@@ -51,27 +53,34 @@ export function footprintStore(source: TradeSource, symbol: string, tick: number
   return store;
 }
 export function peekFootprint(source: TradeSource, symbol: string) { return stores.get(`${source}:${symbol}`) ?? null; }
+/** Every recorded trade tool continues its recorded part with these live trades. */
+const keepsTail = (symbol: string) => isRecordedTool(symbol, 'footprint') || isRecordedTool(symbol, 'cvd') || isRecordedTool(symbol, 'profile');
 export function addFootprintTrade(symbol: string, tick: LivePrice, minMove: number) {
   if (!tick.exchange || tick.size === undefined || !tick.side) return;
   // The active feed and the dedicated Binance footprint feed can overlap briefly; aggTrade IDs keep each trade once.
-  if (tick.exchange === 'binance' && tick.tradeId !== undefined && isRecordedFootprint(symbol) && markSeen(`binance:${symbol}`, tick.tradeId, tick.time)) return;
-  if (isRecordedFootprint(symbol)) liveAt.set(`${tick.exchange}:${symbol}`, Date.now());
+  const tail = keepsTail(symbol);
+  if (tail && tick.tradeId !== undefined && (tick.exchange === 'binance' || joinsExchanges(symbol)) && markSeen(`${tick.exchange}:${symbol}`, tick.tradeId, tick.time)) return;
+  if (tail) liveAt.set(`${tick.exchange}:${symbol}`, Date.now());
   addLiveTrade(footprintStore(tick.exchange, symbol, minMove), tick.time, tick.price, tick.size, tick.side === 'Sell', tick.tradeCount ?? 1);
-  if (isRecordedFootprint(symbol)) addTail(`${tick.exchange}:${symbol}`, { time: tick.time, price: tick.price, size: tick.size, sell: tick.side === 'Sell' });
+  if (tail) addTail(`${tick.exchange}:${symbol}`, { time: tick.time, price: tick.price, size: tick.size, sell: tick.side === 'Sell' });
 }
 // Raw live trades of the recorded symbol (15 minutes, capped) so the forming candle can start exactly at the
 // newest recorded second without double counting.
 const TAIL_MS = 900000, TAIL_MAX = 300000;
 const tails = new Map<string, { start: number; trades: TailTrade[] }>();
+// Gold: both exchanges' tails in time order, kept while trades arrive and rebuilt after a fill or a cut.
+const joinedTrades = new Map<string, TailTrade[]>();
 function addTail(key: string, t: TailTrade) {
   let tail = tails.get(key);
   if (!tail) { tail = { start: t.time, trades: [] }; tails.set(key, tail); }
   tail.trades.push(t);
+  const both = joinedTrades.get(key.slice(key.indexOf(':') + 1));
+  if (both) { let i = both.length; while (i > 0 && (both[i - 1]?.time ?? 0) > t.time) i--; if (i === both.length) both.push(t); else both.splice(i, 0, t); }
   const first = tail.trades[0];
   if (tail.trades.length > TAIL_MAX || (first && first.time < t.time - TAIL_MS - 60000)) {
     const cut = t.time - TAIL_MS; let i = 0;
     while (i < tail.trades.length && ((tail.trades[i]?.time ?? 0) < cut || tail.trades.length - i > TAIL_MAX)) i++;
-    tail.trades.splice(0, i); tail.start = Math.max(tail.start, cut);
+    tail.trades.splice(0, i); tail.start = Math.max(tail.start, cut); joinedTrades.delete(key.slice(key.indexOf(':') + 1));
   }
 }
 const seenIds = new Map<string, Map<string, number>>(), liveAt = new Map<string, number>(), feedStarted = new Map<string, number>();
@@ -131,6 +140,7 @@ async function fillBinanceTail(symbol: string, signal: AbortSignal) {
       if (list.length < 1000 || Number(list.at(-1).T) >= startedAt) break;
       url = `https://fapi.binance.com/fapi/v1/aggTrades?symbol=${symbol}&fromId=${Number(list.at(-1).a) + 1}&limit=1000`;
     }
+    joinedTrades.delete(symbol);
     const tail = tails.get(key); if (!tail || signal.aborted) return;
     tail.trades.sort((a, b) => a.time - b.time);
     // Contiguous since the older start only if the previous tail reaches into the filled window.
@@ -140,6 +150,48 @@ async function fillBinanceTail(symbol: string, signal: AbortSignal) {
 export function footprintTail(source: TradeSource, symbol: string): { start: number | null; trades: readonly TailTrade[] } {
   const tail = tails.get(`${source}:${symbol}`);
   return tail ? tail : { start: null, trades: [] };
+}
+/** Live trades that continue the recorded part of a pair: both exchanges in time order on gold, else the live candle's exchange.
+ *  On gold they count as complete only from where both exchanges have them. */
+export function recordedTail(active: TradeSource, symbol: string, now = Date.now()): { start: number | null; trades: readonly TailTrade[] } {
+  if (!joinsExchanges(symbol)) return footprintTail(footprintLiveExchange(active, symbol, now), symbol);
+  const [a, b] = JOINED_EXCHANGES.map(x => footprintTail(x, symbol)) as [{ start: number | null; trades: readonly TailTrade[] }, { start: number | null; trades: readonly TailTrade[] }];
+  let trades = joinedTrades.get(symbol);
+  if (!trades) {
+    trades = [...a.trades, ...b.trades].sort((x, y) => x.time - y.time);
+    joinedTrades.set(symbol, trades);
+  }
+  return { start: a.start === null || b.start === null ? null : Math.max(a.start, b.start), trades };
+}
+/** Gold's trades of the last 90 seconds from both exchanges, once, so the forming candle is complete right after opening.
+ *  Trades that also came live are recognised by their id. */
+export function fillRecordedTails(symbol: string): () => void {
+  const abort = new AbortController(), missing = (x: TradeSource) => { const start = tails.get(`${x}:${symbol}`)?.start; return start === undefined || start > Date.now() - 90000; };
+  if (missing('binance')) void fillBinanceTail(symbol, abort.signal);
+  if (missing('bybit')) void fillBybitTail(symbol, abort.signal);
+  return () => abort.abort();
+}
+async function fillBybitTail(symbol: string, signal: AbortSignal) {
+  const key = `bybit:${symbol}`, from = Date.now() - 90000;
+  try {
+    const r = await fetch(`https://api.bybit.com/v5/market/recent-trade?category=linear&symbol=${symbol}&limit=1000`, { signal });
+    if (!r.ok) return;
+    const list: { execId?: string; time?: string; price?: string; size?: string; side?: string }[] = (await r.json())?.result?.list ?? [];
+    if (!list.length || signal.aborted) return;
+    let oldest = Infinity;
+    for (const t of list) {
+      const time = Number(t.time), price = Number(t.price), size = Number(t.size);
+      if (!(price > 0) || !(size > 0) || !Number.isFinite(time)) continue;
+      oldest = Math.min(oldest, time);
+      if (time < from || typeof t.execId !== 'string' || markSeen(key, t.execId, time)) continue;
+      addTail(key, { time, price, size, sell: t.side === 'Sell' });
+    }
+    // The list ends now, so it joins the live trades without a hole.
+    joinedTrades.delete(symbol);
+    const start = Math.max(oldest, from), tail = tails.get(key);
+    if (!tail) { if (Number.isFinite(start)) tails.set(key, { start, trades: [] }); return; }
+    tail.trades.sort((x, y) => x.time - y.time); tail.start = Math.min(tail.start, start);
+  } catch { /* honest partial candle: the tail start stays at the first live trade */ }
 }
 export const footprintPaused = () => Date.now() < pausedUntil;
 /** Fill the latest uncovered gap in [from, now) with real trades; at most 20 requests per pair per 5 minutes. */

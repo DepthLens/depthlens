@@ -1,5 +1,6 @@
 import { appendWhale, autoThreshold, DAY, exchangeWhaleTrade, liveWhaleTrade, mergeWhale, newWhale, sameWhaleOrder, restoreWhaleEvents, WHALE_DEFAULT, type WhaleEvent, type WhaleSettings, type WhaleTrade } from './whale-data';
 import type { LivePrice, TradeSource } from './live-price';
+import { JOINED_EXCHANGES, joinsExchanges } from './heatmap-exchange';
 type Store={events:WhaleEvent[];pending:WhaleEvent[];samples:{time:number;notional:number;side?:'Buy'|'Sell'}[];seen:Map<string,number>;since:number|null;auto:number;autoAt:number;settings:WhaleSettings;tick:number;listeners:Set<()=>void>;restored:boolean;run:number;busy:boolean};
 const stores=new Map<string,Store>();let pause=0,saver:ReturnType<typeof setInterval>|undefined;
 function db():Promise<IDBDatabase|null>{if(typeof indexedDB==='undefined')return Promise.resolve(null);return new Promise(resolve=>{const r=indexedDB.open('depthlens-whales',1);r.onupgradeneeded=()=>r.result.createObjectStore('history');r.onsuccess=()=>resolve(r.result);r.onerror=()=>resolve(null);});}
@@ -13,3 +14,28 @@ export function whaleStore(source:TradeSource,symbol:string,tick:number){const k
 export function ingestWhale(s:Store,t:WhaleTrade){if(s.seen.has(t.id)||t.time<Date.now()-DAY)return;s.seen.set(t.id,t.time);s.since=Math.min(s.since??Infinity,t.time);const sample=s.samples.at(-1);if(sample&&sample.time===t.time&&sample.side===t.side)sample.notional+=t.price*t.quantity;else s.samples.push({time:t.time,notional:t.price*t.quantity,side:t.side});flushWhales(s,t.time);const existing=s.pending.find(e=>sameWhaleOrder(e,t))??(s.settings.merge?s.pending.find(e=>mergeWhale(e,t,s.tick)):undefined);if(existing)appendWhale(existing,t);else s.pending.push(newWhale(t));}
 export function addWhaleTrade(symbol:string,t:LivePrice,tick:number){const trade=liveWhaleTrade(t);if(!trade||!t.exchange)return;ingestWhale(whaleStore(t.exchange,symbol,tick),trade);}
 export async function backfillWhales(source:TradeSource,symbol:string,tick:number,signal:AbortSignal){const s=whaleStore(source,symbol,tick),now=Date.now();if(s.busy||now<pause||now-s.run<300000)return;s.busy=true;s.run=now;try{let url=source==='binance'?`https://fapi.binance.com/fapi/v1/aggTrades?symbol=${symbol}&startTime=${now-600000}&endTime=${now}&limit=1000`:`https://api.bybit.com/v5/market/recent-trade?category=linear&symbol=${symbol}&limit=1000`;const trades:WhaleTrade[]=[];for(let i=0;i<(source==='binance'?10:1);i++){const r=await fetch(url,{signal});if(r.status===429||r.status===418){pause=Date.now()+60000;break;}if(!r.ok)break;const body=await r.json(),list=source==='binance'?body:body?.result?.list;if(!Array.isArray(list)||!list.length)break;for(const t of list){const parsed=exchangeWhaleTrade(source,t);if(parsed&&parsed.time>=now-600000&&parsed.time<=now)trades.push(parsed);}if(source==='bybit'||list.length<1000)break;const last=list.at(-1);if(!last||Number(last.T)>=now)break;url=`https://fapi.binance.com/fapi/v1/aggTrades?symbol=${symbol}&fromId=${Number(last.a)+1}&limit=1000`;await new Promise(resolve=>setTimeout(resolve,30));}if(signal.aborted)return;trades.sort((a,b)=>a.time-b.time);for(const t of trades)ingestWhale(s,t);notify(s);}catch{}finally{s.busy=false;}}
+/** What the tool shows for a coin: one exchange's large orders, or on gold those of both, each at its own exchange's price.
+ *  The automatic size limit is then worked out from the trades of both. */
+export function whaleView(source:TradeSource,symbol:string,tick:number){
+  const sources=joinsExchanges(symbol)?JOINED_EXCHANGES:[source],list=sources.map(x=>whaleStore(x,symbol,tick));
+  let auto=0,autoAt=-Infinity;
+  const threshold=(now=Date.now())=>{
+    const alone=list.map(s=>whaleThreshold(s,now));
+    if(list.length===1||list[0]!.settings.mode!=='Auto')return alone[0]!;
+    if(now-autoAt>=1000){auto=autoThreshold(list.flatMap(s=>s.samples),now);autoAt=now;}
+    return auto;
+  };
+  return {
+    configure(settings:WhaleSettings){for(const s of list)s.settings=settings;},
+    threshold,
+    events(now=Date.now()):WhaleEvent[]{
+      if(list.length===1)return visibleWhales(list[0]!,now);
+      const least=threshold(now),{side}=list[0]!.settings;
+      return list.flatMap((s,i)=>{flushWhales(s,now);return [...s.events,...s.pending].filter(e=>e.notional>=least&&(side==='Both'||side===e.side)).map(e=>({...e,id:`${i}:${e.id}`}));}).sort((a,b)=>b.time-a.time);
+    },
+    /** Where the list is complete from: the later start of the two. */
+    since(){const all=list.flatMap(s=>s.since===null?[]:[s.since]);return all.length?Math.max(...all):null;},
+    subscribe(fn:()=>void){for(const s of list)s.listeners.add(fn);return()=>{for(const s of list)s.listeners.delete(fn);};},
+    async backfill(signal:AbortSignal){await Promise.all(sources.map(x=>backfillWhales(x,symbol,tick,signal)));},
+  };
+}

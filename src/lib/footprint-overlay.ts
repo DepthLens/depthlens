@@ -9,8 +9,9 @@ export type FootprintBar = { time: number; open: number; close: number; high: nu
 /** Narrowest candle spacing that still fits numbers in the statistics table. */
 export const TABLE_SPACING = 48;
 export const TABLE_ROW = 14, TABLE_LABEL = 50;
-export const tableRows = (mobile: boolean) => STAT_ROWS.filter(r => !mobile || (r.key !== 'max' && r.key !== 'min'));
-export const tableHeight = (mobile: boolean) => tableRows(mobile).length * TABLE_ROW + 2;
+/** `totals`: only the rows a recording can fill (gold's keeps no order of trades and no trade count). */
+export const tableRows = (mobile: boolean, totals = false) => STAT_ROWS.filter(r => totals ? r.key === 'volume' || r.key === 'delta' || r.key === 'deltaPct' : !mobile || (r.key !== 'max' && r.key !== 'min'));
+export const tableHeight = (mobile: boolean, totals = false) => tableRows(mobile, totals).length * TABLE_ROW + 2;
 
 // Only prices/times/volumes are renderer inputs; samples are diagnostic output, never reused.
 export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe {
@@ -21,7 +22,7 @@ export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe 
   private request = () => {};
   private lastDraw: OverlaySample[] = [];
   private widths = new Map<string, number>();
-  constructor(private api: OverlayChart, public settings: FootprintSettings, private colors: Palette & { clusterText: string; clusterOutline: string; textShadow: string; panel?: string; ink?: string }, private mobile: boolean) {}
+  constructor(private api: OverlayChart, public settings: FootprintSettings, private colors: Palette & { clusterText: string; clusterOutline: string; textShadow: string; panel?: string; ink?: string }, private mobile: boolean, private totals = false) {}
   attached({ requestUpdate }: Parameters<NonNullable<ISeriesPrimitive<Time>['attached']>>[0]) { this.request = requestUpdate; }
   detached() { this.request = () => {}; }
   pause(value: boolean) { this.paused = value; }
@@ -40,7 +41,7 @@ export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe 
     const ts = this.api.chart.timeScale(), spacing = ts.options().barSpacing, w = this.cellWidth(), s = this.settings, c = this.colors;
     const zoom = this.hidden ? 'bodies' : footprintZoomMode(spacing), detailed = zoom === 'detail';
     let texts = 0, cells = 0, imbalances = 0, emptyColumns = 0, stacked = 0, levels = 0, dots = 0;
-    const table = this.tableOn(), tableTop = mediaSize.height - (table ? tableHeight(this.mobile) : 0), statCols: { x: number; fp: FootprintCandle }[] = [];
+    const table = this.tableOn(), tableTop = mediaSize.height - (table ? tableHeight(this.mobile, this.totals) : 0), statCols: { x: number; fp: FootprintCandle }[] = [];
     // Zoomed out: colour strength is relative to the largest visible candle delta; the delta row collects per candle.
     let maxDelta = 0;
     if (!detailed) for (const b of this.bars) if (b.fp.rows.length) maxDelta = Math.max(maxDelta, Math.abs(b.fp.ask - b.fp.bid));
@@ -194,7 +195,7 @@ export class FootprintPrimitive implements ISeriesPrimitive<Time>, OverlayProbe 
   }
   /** One column per candle under the chart: volume, delta, delta %, highest/lowest delta and trades. */
   private drawTable(ctx: CanvasRenderingContext2D, cols: { x: number; fp: FootprintCandle }[], w: number, width: number, top: number) {
-    const c = this.colors, rows = tableRows(this.mobile);
+    const c = this.colors, rows = tableRows(this.mobile, this.totals);
     let maxVol = 0, maxDelta = 0;
     for (const { fp } of cols) { maxVol = Math.max(maxVol, fp.bid + fp.ask); maxDelta = Math.max(maxDelta, Math.abs(fp.ask - fp.bid)); }
     ctx.globalAlpha = 1; ctx.fillStyle = c.panel ?? ''; ctx.fillRect(0, top, width, rows.length * TABLE_ROW + 2);

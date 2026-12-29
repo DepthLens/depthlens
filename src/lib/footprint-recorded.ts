@@ -4,22 +4,19 @@
 // Live trades are added only at/after the newest recorded second, so recorded and live never overlap.
 import { finishCandle, type Cell, type FootprintCandle, type ImbalanceRule } from './footprint-data';
 
-import { isRecordedSymbol, recorderRead, recorderSession } from './recorder-api';
-export const isRecordedFootprint = isRecordedSymbol;
+import { isRecordedSymbol, isRecordedTool, recorderRead, recorderSession } from './recorder-api';
+import { joinsExchanges, recordedLevelTicks } from './heatmap-exchange';
+export const isRecordedFootprint = (symbol: string) => isRecordedTool(symbol, 'footprint');
 const HOUR = 3600000;
 export const MAX_PAGES = 36;
 const OPEN_REFRESH_MS = 20000;
 
 /** Server bin size in ticks for a timeframe; every row grouping is rounded up to a multiple of it. */
-export function baseTicks(minutes: number) {
-  if (minutes <= 1) return 5;
-  if (minutes <= 5) return 10;
-  if (minutes <= 15) return 20;
-  if (minutes <= 30) return 25;
-  if (minutes <= 60) return 50;
-  if (minutes <= 240) return 100;
-  return 250;
+export function baseTicks(minutes: number, level = 1) {
+  const ticks = minutes <= 1 ? 5 : minutes <= 5 ? 10 : minutes <= 15 ? 20 : minutes <= 30 ? 25 : minutes <= 60 ? 50 : minutes <= 240 ? 100 : 250;
+  return Math.ceil(ticks / level) * level; // never finer than the levels the recording has
 }
+export const recordedBin = (symbol: string, minutes: number, tick: number) => baseTicks(minutes, recordedLevelTicks(symbol, tick));
 export const effectiveGroup = (group: number, base: number) => Math.max(base, Math.ceil(Math.max(1, group) / base) * base);
 /** Page span grows with the bin so a screen of candles needs only a few pages at any timeframe. */
 export function pageSpan(binTicks: number) {
@@ -34,11 +31,13 @@ export type MinuteRows = [number, number, number][]; // [bin index, buy coin, se
 export type FootprintPage = { from: number; to: number; at: number; closed: boolean; first: number | null; cutoff: number | null; minutes: Map<number, MinuteRows> };
 export type RawFootprint = { first: string | null; cutoff: string | null; minutes: [number, MinuteRows][] };
 
-export function parsePage(raw: RawFootprint, from: number, to: number, now = Date.now()): FootprintPage {
+export function parsePage(raw: RawFootprint, from: number, to: number, now = Date.now(), settle = 0): FootprintPage {
   const minutes = new Map<number, MinuteRows>();
   for (const [m, rows] of raw?.minutes ?? []) minutes.set(Number(m), rows.map(r => [Number(r[0]), Number(r[1]), Number(r[2])]));
   const time = (v: string | null) => { const t = v ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : null; };
-  return { from, to, at: now, closed: to < now - 60000, first: time(raw?.first ?? null), cutoff: time(raw?.cutoff ?? null), minutes };
+  const cutoff = time(raw?.cutoff ?? null);
+  // Of two exchanges one can be saved later: until then a finished page is not final (for at most `settle`).
+  return { from, to, at: now, closed: to < now - 60000 && !(cutoff !== null && cutoff < to && now < to + settle), first: time(raw?.first ?? null), cutoff, minutes };
 }
 
 const pages = new Map<string, FootprintPage>();
@@ -68,7 +67,7 @@ export function pagesFor(from: number, to: number, binTicks: number): number[] {
   for (let i = Math.floor(from / span); i * span < to; i++) out.push(i);
   return out;
 }
-export const needsLoad = (page: FootprintPage | null, now = Date.now()) => !page || (!page.closed && now - page.at >= OPEN_REFRESH_MS);
+export const needsLoad = (page: FootprintPage | null, now = Date.now(), every = OPEN_REFRESH_MS) => !page || (!page.closed && now - page.at >= every);
 
 export function loadPage(tick: number, binTicks: number, index: number, symbol: string): Promise<FootprintPage> {
   const k = key(binTicks, index, symbol), running = inflight.get(k);
@@ -79,7 +78,7 @@ export function loadPage(tick: number, binTicks: number, index: number, symbol: 
     const span = pageSpan(binTicks), from = index * span, to = from + span;
     const data = await recorderRead<RawFootprint>('footprint', symbol, { from, to, bin: tick * binTicks });
     if (!data) throw new Error('Recorded footprint returned no response');
-    const page = parsePage(data as RawFootprint, from, to);
+    const page = parsePage(data as RawFootprint, from, to, Date.now(), joinsExchanges(symbol) ? 600000 : 0);
     putPage(binTicks, index, page, symbol); errors.delete(symbol);
     return page;
   })().catch(e => { errors.set(symbol, { at: Date.now(), message: e instanceof Error ? e.message : String(e) }); throw e; }).finally(() => inflight.delete(k));
@@ -87,8 +86,9 @@ export function loadPage(tick: number, binTicks: number, index: number, symbol: 
   return job;
 }
 /** Load missing or stale pages, at most 3 in parallel; resolves true when anything new arrived. */
-export async function ensurePages(tick: number, binTicks: number, indexes: number[], symbol: string): Promise<boolean> {
-  const todo = indexes.filter(i => needsLoad(peekPage(binTicks, i, symbol)) && !inflight.has(key(binTicks, i, symbol)));
+export async function ensurePages(tick: number, binTicks: number, indexes: number[], symbol: string, every?: (page: FootprintPage) => number): Promise<boolean> {
+  const due = (page: FootprintPage | null) => needsLoad(page, Date.now(), page && every ? every(page) : OPEN_REFRESH_MS);
+  const todo = indexes.filter(i => due(peekPage(binTicks, i, symbol)) && !inflight.has(key(binTicks, i, symbol)));
   if (!todo.length || recordedError(Date.now(), symbol)) return false;
   let changed = false;
   for (let i = 0; i < todo.length; i += 3) {
@@ -106,6 +106,13 @@ export async function ensureRecordingStart(symbol: string): Promise<number | nul
   const hit = starts.get(symbol);
   if (hit && Date.now() - hit.at < 300000) return hit.first;
   try {
+    if (joinsExchanges(symbol) && !isRecordedSymbol(symbol)) {
+      // Trades of both exchanges count from the later of their two starts, which the reading itself tells.
+      const to = Math.floor(Date.now() / 60000) * 60000, raw = await recorderRead<{ first: string | null }>('cvd', symbol, { from: to - 60000, to });
+      const t = raw?.first ? Date.parse(raw.first) : NaN, first = Number.isFinite(t) ? t : null;
+      starts.set(symbol, { first, at: Date.now() });
+      return first;
+    }
     const { loadRetentionStats } = await import('./heatmap-recorded');
     const stats = await loadRetentionStats(symbol);
     const t = stats?.first ? Date.parse(stats.first) : NaN, first = Number.isFinite(t) ? t : null;
@@ -130,15 +137,16 @@ const candleCache = new Map<string, { version: number; candle: FootprintCandle }
 
 export function recordedCandle(a: BuildArgs): RecordedCandleResult {
   const symbol = a.symbol ?? '';
-  const now = a.now ?? Date.now(), end = a.start + a.minutes * 60000, bin = baseTicks(a.minutes);
+  const now = a.now ?? Date.now(), end = a.start + a.minutes * 60000, bin = recordedBin(symbol, a.minutes, a.tick);
   if (a.recStart === null || end <= a.recStart) return { kind: 'before' };
   const group = effectiveGroup(a.group, bin), cutoff = liveCutoff(bin, now, symbol);
-  const closed = cutoff !== null && end <= cutoff;
+  const from = Math.max(a.start, a.recStart), upto = Math.min(end, now), indexes = pagesFor(from, Math.max(from + 1, upto), bin);
+  // Finished only when every page under the candle holds it to its end: of two pages one can be read again later.
+  const closed = cutoff !== null && end <= cutoff && indexes.every(i => { const p = peekPage(bin, i, symbol); return !p || p.closed || p.cutoff === null || p.cutoff >= Math.min(end, p.to); });
   const ck = `${symbol}|${a.tick}|${a.start}|${a.minutes}|${group}|${a.ratio}|${a.unit}|${a.rule?.mode ?? ''}|${a.rule?.minShare ?? ''}`;
   if (closed) { const hit = candleCache.get(ck); if (hit) { candleCache.delete(ck); candleCache.set(ck, hit); return { kind: 'ok', candle: hit.candle }; } }
-  const from = Math.max(a.start, a.recStart), upto = Math.min(end, now);
   const merged = new Map<number, Cell>();
-  for (const index of pagesFor(from, Math.max(from + 1, upto), bin)) {
+  for (const index of indexes) {
     const page = peekPage(bin, index, symbol);
     if (!page) return { kind: 'loading' };
     for (let m = Math.max(a.start, page.from); m < Math.min(end, page.to); m += 60000) {
@@ -152,10 +160,12 @@ export function recordedCandle(a: BuildArgs): RecordedCandleResult {
   }
   let liveCovered = true;
   if (!closed) {
-    const liveFrom = Math.max(a.start, cutoff ?? a.start);
+    // Live trades continue the page they fall in from that page's own end, never on top of what it already holds.
+    const span = pageSpan(bin), ends = new Map(indexes.map(i => { const p = peekPage(bin, i, symbol); return [i, p && !p.closed && p.cutoff !== null ? p.cutoff : cutoff ?? a.start] as const; }));
+    const liveFrom = Math.max(a.start, Math.min(...ends.values()));
     liveCovered = a.tail.start !== null && a.tail.start <= liveFrom + 1000;
     for (const t of a.tail.trades) {
-      if (t.time < liveFrom || t.time >= end) continue;
+      if (t.time < liveFrom || t.time >= end || t.time < (ends.get(Math.floor(t.time / span)) ?? liveFrom)) continue;
       const g = Math.floor(t.price / a.tick / group + 1e-6), v = a.unit === 'USDT' ? t.size * t.price : t.size;
       let c = merged.get(g); if (!c) { c = { bid: 0, ask: 0 }; merged.set(g, c); }
       if (t.sell) c.bid += v; else c.ask += v;

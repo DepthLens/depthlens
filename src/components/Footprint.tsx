@@ -4,8 +4,9 @@ import type { CandlestickSeriesOptions } from 'lightweight-charts';
 import { clusterRowTicks, footprintFit, buildCandle, formatVolume, rowSide, since, type FootprintSettings } from '@/lib/footprint-data';
 import { shouldFitFootprint } from '@/lib/tool-layout';
 import { toolDemoEnabled, demoFootprint } from '@/lib/tool-demo';
-import { backfillFootprint, binanceFootprintFeed, footprintLiveExchange, footprintStore, footprintTail } from '@/lib/footprint-store';
-import { baseTicks, effectiveGroup, ensurePages, ensureRecordingStart, pagesFor, recordedCandle, recordedError, recordingStartMs } from '@/lib/footprint-recorded';
+import { backfillFootprint, binanceFootprintFeed, fillRecordedTails, footprintLiveExchange, footprintStore, recordedTail } from '@/lib/footprint-store';
+import { effectiveGroup, ensurePages, ensureRecordingStart, pagesFor, recordedCandle, recordedBin, recordedError, recordingStartMs } from '@/lib/footprint-recorded';
+import { joinsExchanges, openPageMs } from '@/lib/heatmap-exchange';
 import { FootprintPrimitive, tableHeight, type FootprintBar } from '@/lib/footprint-overlay';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
 import type { TradeSource } from '@/lib/live-price';
@@ -17,7 +18,7 @@ export const MAX_FOOTPRINT_CANDLES = 300;
 const utcTime = (ms: number) => `${new Date(ms).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })} UTC`;
 
 export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, mobile, minutes, revision }: { chartRef: MutableRefObject<ProfileChart | null>; hostRef: MutableRefObject<HTMLDivElement | null>; source: TradeSource; symbol: string; settings: FootprintSettings; spec: PriceSpec; mobile: boolean; minutes: number; revision: number }) {
-  const recordedPair = useRecordedSymbol(symbol);
+  const recordedPair = useRecordedSymbol(symbol, 'footprint'), joined = joinsExchanges(symbol), totals = joined && recordedPair;
   const autoGroupRef = useRef(0);
   const fitRef = useRef<{enabled:boolean;minutes:number}|null>(null);
   useEffect(() => {
@@ -28,14 +29,16 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
   }, [chartRef, source, symbol, minutes, revision, mobile]);
   // Recorded BTCUSDT candles are Binance: keep the forming candle on Binance trades even when Auto picked Bybit.
   useEffect(() => {
-    if (source === 'binance' || !recordedPair || toolDemoEnabled()) return;
+    if (!recordedPair || toolDemoEnabled()) return;
+    if (joined) return fillRecordedTails(symbol);
+    if (source === 'binance') return;
     return binanceFootprintFeed(symbol, spec.minMove);
-  }, [source, symbol, spec.minMove, recordedPair]);
+  }, [source, symbol, spec.minMove, recordedPair, joined]);
   const noteRef = useRef<HTMLDivElement>(null), hintRef = useRef<HTMLDivElement>(null), tipRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const api = chartRef.current, host = hostRef.current, note = noteRef.current, hint = hintRef.current, tip = tipRef.current;
     if (!api || !host || !note || !hint || !tip) return;
-    const primitive = new FootprintPrimitive(api, settings, { ...api.colors, clusterText: chartColor(host, '--fp-text'), clusterOutline: chartColor(host, '--fp-outline'), textShadow:chartColor(host,'--flow-shadow'), panel: chartColor(host, '--t-bg'), ink: chartColor(host, '--t-text') }, mobile);
+    const primitive = new FootprintPrimitive(api, settings, { ...api.colors, clusterText: chartColor(host, '--fp-text'), clusterOutline: chartColor(host, '--fp-outline'), textShadow:chartColor(host,'--flow-shadow'), panel: chartColor(host, '--t-bg'), ink: chartColor(host, '--t-text') }, mobile, totals);
     api.series.attachPrimitive(primitive); api.probes.add(primitive);
     const opts = api.series.options() as CandlestickSeriesOptions;
     const original = Object.fromEntries(STYLE_KEYS.map(k => [k, opts[k]])) as Partial<CandlestickSeriesOptions>;
@@ -49,7 +52,7 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
     const margins = api.series.priceScale().options().scaleMargins;
     let room = 0, roomH = 0;
     const makeRoom = (h: number) => {
-      const px = primitive.tableOn() ? tableHeight(mobile) : 0;
+      const px = primitive.tableOn() ? tableHeight(mobile, totals) : 0;
       if ((px === room && (!px || h === roomH)) || api.disposed) return; room = px; roomH = h;
       api.series.priceScale().applyOptions({ scaleMargins: px ? { top: margins.top, bottom: Math.min(.4, (px + 14) / Math.max(1, h)) } : margins });
       note.style.bottom = px ? `${px + (mobile ? 88 : 34)}px` : '';
@@ -59,7 +62,7 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
     let disposed = false, dragging = false, timer: ReturnType<typeof setTimeout> | undefined;
     const recalculate = () => {
       if (disposed || api.disposed || dragging || primitive.paused) return;
-      const liveStore = footprintStore(source,symbol,spec.minMove), range = api.chart.timeScale().getVisibleLogicalRange();
+      const liveStore = footprintStore(joined && recordedPair ? 'binance' : source,symbol,spec.minMove), range = api.chart.timeScale().getVisibleLogicalRange();
       const data = api.series.data(), demo=toolDemoEnabled();
       const store=demo?demoFootprint(data.filter(b=>'open' in b).map(b=>({...b,time:Number(b.time)*1000})),spec.minMove):liveStore;
       const h = api.chart.paneSize().height;
@@ -74,10 +77,11 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
       const err = recordedError(Date.now(), symbol), recorded = !demo && recordedPair && !err;
       const recStart = recordingStartMs(symbol);
       let group = settings.grouping === 'Auto' ? autoGroupRef.current : settings.grouping;
-      if (recorded) group = effectiveGroup(group, baseTicks(minutes));
+      const bin = recordedBin(symbol, minutes, spec.minMove);
+      if (recorded) group = effectiveGroup(group, bin);
       const bars: FootprintBar[] = [];
       let loading = 0, before = 0, need: number[] = [];
-      const liveEx = footprintLiveExchange(source, symbol), tail = recorded ? footprintTail(liveEx, symbol) : { start: null, trades: [] };
+      const liveEx = footprintLiveExchange(source, symbol), tail = recorded ? recordedTail(source, symbol) : { start: null, trades: [] };
       for (let i = lo; i <= hi; i++) {
         const d = data[i]; if (!d || !('high' in d)) continue;
         const time = Number(d.time);
@@ -94,15 +98,15 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
       if (recorded && recStart !== null) {
         // Only the visible candles plus a 3-candle margin are requested; pages far from the view fall out of the LRU.
         const ms = minutes * 60000, d0 = data[Math.max(0, lo - 3)], d1 = data[Math.min(data.length - 1, hi + 3)];
-        if (d0 && d1) { const from = Math.max(recStart, Number(d0.time) * 1000), to = Math.min(Date.now(), Number(d1.time) * 1000 + ms); if (to > from) need = pagesFor(from, to, baseTicks(minutes)); }
-        if (need.length) void ensurePages(spec.minMove, baseTicks(minutes), need, symbol).then(changed => { if (changed) schedule(); });
+        if (d0 && d1) { const from = Math.max(recStart, Number(d0.time) * 1000), to = Math.min(Date.now(), Number(d1.time) * 1000 + ms); if (to > from) need = pagesFor(from, to, bin); }
+        if (need.length) void ensurePages(spec.minMove, bin, need, symbol, page => openPageMs(symbol, tail.start, page)).then(changed => { if (changed) schedule(); });
       } else if (recorded) void ensureRecordingStart(symbol).then(t => { if (t !== null) schedule(); });
       const first = since(store);
-      const live = `Footprint data since ${first === null ? '—' : new Date(first).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · Real trades from ${SOURCE_NAME[source]} only`;
+      const live = `Footprint data since ${first === null ? '—' : new Date(first).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}${joined ? '' : ` · Real trades from ${SOURCE_NAME[source]} only`}`;
       note.textContent = recorded
-        ? `Source: recorded trades (Binance ${symbol}) from ${recStart === null ? '…' : utcTime(recStart)}${liveEx === 'binance' ? ' · Live candle: Binance' : ` · Live candle: ${SOURCE_NAME[liveEx]} (different exchange, not comparable)`}${loading ? ' · Loading recorded footprint…' : ''}${before ? ' · Older candles: not recorded' : ''}`
+        ? `Source: recorded trades${joined ? '' : ` (Binance ${symbol})`} from ${recStart === null ? '…' : utcTime(recStart)}${joined ? ' + live' : liveEx === 'binance' ? ' · Live candle: Binance' : ` · Live candle: ${SOURCE_NAME[liveEx]} (different exchange, not comparable)`}${loading ? ' · Loading recorded footprint…' : ''}${before ? ' · Older candles: not recorded' : ''}`
         : `${recordedPair && err && !demo ? `Recorded footprint unavailable (${err}) · ` : ''}Source: live · ${live}`;
-      Object.assign(note.dataset, { group: String(group), auto: String(settings.grouping === 'Auto'), rowSize: String(+(group * spec.minMove).toPrecision(10)), since: first === null ? '' : String(first), candles: String(bars.filter(b => b.fp.coverage !== 'none').length), partial: String(bars.filter(b => b.fp.coverage === 'partial').length), source, liveSource: recorded ? liveEx : source, recorded: String(recorded), recStart: recStart === null ? '' : String(recStart), loading: String(loading), notRecorded: String(before) });
+      Object.assign(note.dataset, { group: String(group), auto: String(settings.grouping === 'Auto'), rowSize: String(+(group * spec.minMove).toPrecision(10)), since: first === null ? '' : String(first), candles: String(bars.filter(b => b.fp.coverage !== 'none').length), partial: String(bars.filter(b => b.fp.coverage === 'partial').length), source, liveSource: recorded ? joined ? 'both' : liveEx : source, recorded: String(recorded), recStart: recStart === null ? '' : String(recStart), loading: String(loading), notRecorded: String(before) });
       primitive.refresh();
     };
     const schedule = () => { clearTimeout(timer); timer = setTimeout(() => { timer = undefined; recalculate(); }, 200); };
@@ -145,7 +149,7 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
       api.probes.delete(primitive);
       if (!api.disposed) { api.chart.timeScale().unsubscribeVisibleLogicalRangeChange(schedule); api.series.detachPrimitive(primitive); outline(false); if (room) api.series.priceScale().applyOptions({ scaleMargins: margins }); }
     };
-  }, [source, symbol, spec.minMove, mobile, chartRef, hostRef, settings, minutes, revision, recordedPair]);
+  }, [source, symbol, spec.minMove, mobile, chartRef, hostRef, settings, minutes, revision, recordedPair, joined]);
   return <>
     <div ref={noteRef} data-testid="footprint" className={`pointer-events-none absolute left-3 z-[3] rounded bg-t-bg/80 px-1 text-xs text-t-muted ${mobile ? 'bottom-24' : 'bottom-20'}`}/>
     <div ref={hintRef} hidden data-testid="footprint-hint" className="pointer-events-none absolute left-1/2 top-12 z-[3] -translate-x-1/2 rounded border border-t-border bg-t-panel/90 px-2 py-1 text-xs text-t-text">Zoom in or Fit footprint</div>

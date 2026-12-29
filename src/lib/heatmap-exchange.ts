@@ -10,6 +10,14 @@ export const JOINED_EXCHANGES: readonly TradeSource[] = ['binance', 'bybit'];
 /** Gold is the only pair shown from both exchanges; every other pair keeps the exchange the live price picked. */
 export const joinsExchanges = (symbol: string) => symbol === 'XAUUSDT';
 
+/** Gold's recording keeps trades per 0.10 USD, so nothing built from it can have finer rows. */
+export const RECORDED_LEVEL = .1;
+export const recordedLevelTicks = (symbol: string, tick: number) => joinsExchanges(symbol) ? Math.max(1, Math.round(RECORDED_LEVEL / tick)) : 1;
+
+/** How long the newest recorded part is good for: live trades continue from its end, so it only needs reading again often
+ *  until the live trades reach back to it. Keeps the reads small, because gold's recording shares a small database. */
+export const openPageMs = (symbol: string, tailStart: number | null, page: { to: number; cutoff: number | null }, now = Date.now()) => joinsExchanges(symbol) && page.to > now && tailStart !== null && page.cutoff !== null && tailStart <= page.cutoff ? 120000 : 20000;
+
 /** One of two books missing for a moment is a gap; only after this long is the other one shown alone. Longer than the
  *  ten seconds a "pulled" order is judged over, so half a picture never reads as orders being taken away. */
 export const ALONE_AFTER_MS = 12000;
@@ -47,4 +55,19 @@ export function joinRecorded(price: readonly RecordedSnapshot[], other: readonly
   if (by.size) { for (const r of by.values()) rows.push({ ...r, source: 'both' }); rows.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts)); }
   joined.set(price, { other, rows });
   return rows;
+}
+
+type Levels = ReadonlyMap<number, number>;
+/** Two order books as one: every order stays at its own price, and sizes at the same price add up. */
+export function joinLevels(a: Levels, b: Levels): Map<number, number> {
+  const out = new Map(a);
+  for (const [price, size] of b) out.set(price, (out.get(price) ?? 0) + size);
+  return out;
+}
+/** Which of gold's two books a ladder shows. Prices follow Binance, or Bybit once Binance has been away for `ALONE_AFTER_MS`;
+ *  a book that isn't in sync is left out, so half a book never adds to the sizes. */
+export function pickBooks(binance: boolean, bybit: boolean, binanceAt: number, now: number): { lead: TradeSource; shown: readonly TradeSource[]; synced: boolean } {
+  if (binance) return { lead: 'binance', shown: bybit ? JOINED_EXCHANGES : ['binance'], synced: true };
+  if (bybit && now - binanceAt > ALONE_AFTER_MS) return { lead: 'bybit', shown: ['bybit'], synced: true };
+  return { lead: 'binance', shown: ['binance'], synced: false };
 }
