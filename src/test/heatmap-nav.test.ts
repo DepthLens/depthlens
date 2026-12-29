@@ -60,6 +60,16 @@ describe('paged history cache', () => {
     await Promise.all([loadRecordedPage(5, 101, 'BTCUSDT'), loadRecordedPage(5, 101, 'BTCUSDT')]);
     expect(mocks.page).toHaveBeenCalledTimes(2);
   });
+  it('refreshes the open page with its newest rows only', async () => {
+    const page = Math.floor(Date.now() / 5000000), start = page * 5000000;
+    const row = (time: number, mid: number) => ({ ts: new Date(time).toISOString(), mid });
+    mocks.page.mockResolvedValueOnce({ data: [row(start, 1), row(start + 5000, 1), row(start + 400000, 1)], error: null });
+    await loadRecordedPage(5, page, 'XAUUSDT');
+    mocks.page.mockResolvedValueOnce({ data: [row(start + 400000, 2), row(start + 405000, 2)], error: null });
+    const rows = await loadRecordedPage(5, page, 'XAUUSDT');
+    expect(mocks.rpc.mock.calls[1]?.[1]?.from).toBe(start + 220000);
+    expect(rows.map(r => r.mid)).toEqual([1, 1, 2, 2]);
+  });
   it('never caches a failed page', async () => {
     mocks.page.mockResolvedValueOnce({ data: null, error: { message: 'denied' } });
     await expect(loadRecordedPage(5, 200, 'BTCUSDT')).rejects.toThrow('denied');

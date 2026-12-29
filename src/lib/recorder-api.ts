@@ -3,7 +3,7 @@
 import { supabase } from '@/integrations/supabase/client';
 export type HistoryKind = 'heatmap' | 'footprint' | 'cvd' | 'profile' | 'status';
 const listeners = new Set<() => void>();
-let pairs = new Set<string>(), disabled = new Set<string>(), user: string | null = null;
+let pairs = new Set<string>(), heatmapPairs = new Set<string>(), disabled = new Set<string>(), user: string | null = null;
 let discovered = false, discovery: Promise<void> | null = null, unavailable = false;
 let watching = false, generation = 0;
 const requests = new Map<string, Set<AbortController>>();
@@ -13,11 +13,13 @@ export const recorderBaseUrl = () => (import.meta.env['VITE_RECORDER_URL'] ?? ''
 const publish = () => { for (const fn of listeners) fn(); };
 export const subscribeRecorder = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 export const isRecordedSymbol = (symbol: string) => !unavailable && pairs.has(symbol) && !disabled.has(symbol);
+// The heatmap can have more pairs than the other tools: a small recorder keeps the book and 5 s trade totals only.
+export const isRecordedHeatmap = (symbol: string) => isRecordedSymbol(symbol) || (!unavailable && heatmapPairs.has(symbol) && !disabled.has(symbol));
 export const recorderDiscoveryReady = () => discovered || !recorderBaseUrl();
 export class HistoryUnavailable extends Error { constructor() { super('Recorded history unavailable; live data continues'); } }
 function resetSession(id: string | null) {
   if (id === user) return;
-  user = id; generation++; pairs.clear(); disabled.clear(); discovered = false; discovery = null; unavailable = false;
+  user = id; generation++; pairs.clear(); heatmapPairs.clear(); disabled.clear(); discovered = false; discovery = null; unavailable = false;
   for (const set of requests.values()) for (const controller of set) controller.abort();
   publish();
 }
@@ -67,8 +69,9 @@ export async function ensureRecordedPairs(): Promise<void> {
   const epoch = generation;
   const job = (async () => {
     try {
-      const body = await request<{ pairs: string[] }>('pairs', {}, '');
-      if (epoch === generation) pairs = new Set(body.pairs.filter(s => typeof s === 'string' && /^[A-Z0-9]+USDT$/.test(s)));
+      const body = await request<{ pairs: string[]; heatmap?: string[] }>('pairs', {}, '');
+      const valid = (list: string[]) => new Set(list.filter(s => typeof s === 'string' && /^[A-Z0-9]+USDT$/.test(s)));
+      if (epoch === generation) { pairs = valid(body.pairs); heatmapPairs = valid(Array.isArray(body.heatmap) ? body.heatmap : []); }
     } catch { /* quiet live-only fallback, no retry loop */ }
     finally { if (epoch === generation) { discovered = true; publish(); } }
   })().finally(() => { if (discovery === job) discovery = null; });
@@ -78,7 +81,8 @@ export async function ensureRecordedPairs(): Promise<void> {
 export async function recorderRead<T>(kind: HistoryKind, symbol: string, params: Record<string, string | number> = {}): Promise<T> {
   const lease = releases.get(symbol) ?? 0;
   await ensureRecordedPairs();
-  if (!isRecordedSymbol(symbol) || lease !== (releases.get(symbol) ?? 0)) throw new HistoryUnavailable();
+  const recorded = kind === 'heatmap' || kind === 'status' ? isRecordedHeatmap(symbol) : isRecordedSymbol(symbol);
+  if (!recorded || lease !== (releases.get(symbol) ?? 0)) throw new HistoryUnavailable();
   return request<T>(kind, { symbol, ...params }, symbol, lease);
 }
 export function retainRecordedSymbol(symbol: string) {

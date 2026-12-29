@@ -17,10 +17,16 @@ export function recordedEvery(windowMin: number): number {
 export function snapshotToColumn(s: RecordedSnapshot, bucket: number, second?: number): Column {
   const origin = Math.floor(s.mid / bucket) - ROWS / 2;
   const data = new Float32Array(ROWS);
-  const n = Math.min(s.bids.length, s.asks.length);
+  const n = Math.min(s.bids.length, s.asks.length), wide = s.step / bucket;
   for (let i = 0; i < n; i++) {
     const v = (s.bids[i] ?? 0) + (s.asks[i] ?? 0);
     if (!(v > 0)) continue;
+    // A recorded row wider than the heatmap's own rows is spread evenly over them, so history has no empty stripes.
+    if (wide > 1.001) {
+      const lo = Math.round((s.base + i * s.step) / bucket * 1e6) / 1e6 - origin, hi = lo + wide;
+      for (let t = Math.max(0, Math.floor(lo)); t < Math.min(ROWS, hi - 1e-6); t++) data[t] = (data[t] ?? 0) + v * (Math.min(hi, t + 1) - Math.max(lo, t)) / wide;
+      continue;
+    }
     const t = Math.floor((s.base + (i + 0.5) * s.step) / bucket) - origin;
     if (t >= 0 && t < ROWS) data[t] = (data[t] ?? 0) + v;
   }
@@ -54,7 +60,19 @@ export function thinColumns(cols: readonly Column[], everySec: number): Column[]
   return out;
 }
 
+// A refresh asks only for the newest rows and keeps the rest: the last minutes again, because the recorder can save them late.
+// Everything is read afresh every half hour, or when nothing is known yet.
+const OVERLAP_MS = 180000, FULL_EVERY_MS = 1800000;
+function refreshFrom(known: { fullAt: number; rows: RecordedSnapshot[] } | undefined, every: number, from: number): number {
+  const last = known && Date.now() - known.fullAt < FULL_EVERY_MS ? Date.parse(known.rows.at(-1)?.ts ?? '') : NaN;
+  const step = every * 1000;
+  return Number.isFinite(last) ? Math.max(from, Math.floor((last - OVERLAP_MS) / step) * step) : from;
+}
+const joinRows = (known: readonly RecordedSnapshot[], fresh: RecordedSnapshot[], from: number, since: number): RecordedSnapshot[] =>
+  since <= from ? fresh : [...known.filter(r => { const t = Date.parse(r.ts); return t >= from && t < since; }), ...fresh];
+
 const cache = new Map<string, { at: number; rows: RecordedSnapshot[] }>();
+const newest = new Map<string, { fullAt: number; before: number; rows: RecordedSnapshot[] }>();
 // Fetch recorded snapshots older than `before`, thinned on the server. Cached for 60 seconds.
 export async function loadRecorded(windowMin: number, before: number, symbol: string): Promise<RecordedSnapshot[]> {
   const every = recordedEvery(windowMin);
@@ -62,16 +80,23 @@ export async function loadRecorded(windowMin: number, before: number, symbol: st
   const k = `${session.user.id}:${symbol}:${windowMin}:${Math.floor(before / 60000)}`;
   const hit = cache.get(k);
   if (hit && Date.now() - hit.at < 60000) return hit.rows;
-  const from = new Date(Date.now() - windowMin * 60000).toISOString(), to = new Date(before).toISOString();
-  const rows: RecordedSnapshot[] = [];
+  const nk = `${session.user.id}:${symbol}:${windowMin}`, seen = newest.get(nk), known = seen && seen.before <= before ? seen : undefined;
+  const start = Date.now() - windowMin * 60000, since = refreshFrom(known, every, start);
+  const from = new Date(since).toISOString(), to = new Date(before).toISOString();
+  const fresh: RecordedSnapshot[] = [];
   for (let off = 0; off < MAX_COLS + 1000; off += 1000) {
     const data = await recorderRead<RecordedSnapshot[]>('heatmap', symbol, { from, to, every, offset: off, limit: 1000 });
     if (!data) throw new Error('History returned no response');
-    rows.push(...(data as RecordedSnapshot[]));
+    fresh.push(...(data as RecordedSnapshot[]));
     if (data.length < 1000) break;
   }
   for (const [key, value] of cache) if (Date.now() - value.at >= 60000) cache.delete(key);
-  if (rows.length) cache.set(k, { at: Date.now(), rows });
+  const rows = joinRows(known?.rows ?? [], fresh, start, since);
+  if (rows.length) {
+    cache.set(k, { at: Date.now(), rows });
+    newest.delete(nk); newest.set(nk, { fullAt: since > start && known ? known.fullAt : Date.now(), before, rows });
+    if (newest.size > 4) newest.delete(newest.keys().next().value!);
+  }
   return rows;
 }
 
@@ -145,7 +170,7 @@ export const pageSpanMs = (every: number) => every * 1000 * RECORDED_PAGE_ROWS;
 
 // Fixed time pages so going back and forth reuses the same cache keys. Closed pages are kept (LRU, 16 pages, bounding memory);
 // pages touching the last minute expire after 30 seconds. Failures are never cached.
-const pages = new Map<string, { at: number; closed: boolean; rows: RecordedSnapshot[] }>();
+const pages = new Map<string, { at: number; fullAt: number; closed: boolean; rows: RecordedSnapshot[] }>();
 const inflight = new Map<string, Promise<RecordedSnapshot[]>>();
 let pageUser: string | null = null;
 const pageKey = (every: number, page: number, symbol: string) => `${symbol}:${every}:${page}`;
@@ -163,11 +188,11 @@ export function loadRecordedPage(every: number, page: number, symbol: string): P
   const job = (async () => {
     const session = await recorderSession();
     if (pageUser !== session.user.id) { pages.clear(); pageUser = session.user.id; }
-    const span = pageSpanMs(every), from = page * span, to = from + span;
-    const data = await recorderRead<RecordedSnapshot[]>('heatmap', symbol, { from, to, every, offset: 0, limit: RECORDED_PAGE_ROWS });
+    const span = pageSpanMs(every), from = page * span, to = from + span, known = pages.get(k), since = refreshFrom(known, every, from);
+    const data = await recorderRead<RecordedSnapshot[]>('heatmap', symbol, { from: since, to, every, offset: 0, limit: RECORDED_PAGE_ROWS });
     if (!data) throw new Error('History returned no response');
-    const rows = data as RecordedSnapshot[];
-    pages.set(k, { at: Date.now(), closed: to < Date.now() - 60000, rows });
+    const rows = joinRows(known?.rows ?? [], data as RecordedSnapshot[], from, since);
+    pages.set(k, { at: Date.now(), fullAt: since > from && known ? known.fullAt : Date.now(), closed: to < Date.now() - 60000, rows });
     while (pages.size > 16) { const oldest = pages.keys().next().value; if (oldest === undefined) break; pages.delete(oldest); }
     return rows;
   })().finally(() => inflight.delete(k));

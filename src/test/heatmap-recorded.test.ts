@@ -37,6 +37,26 @@ describe('authenticated history reads', () => {
     expect(mocks.page).toHaveBeenCalledTimes(2);
     expect(mocks.rpc.mock.calls[1]?.[1]?.to).toBe(new Date(900000).toISOString());
   });
+  it('a later refresh asks only for the newest rows and keeps the older ones', async () => {
+    const step = 5000, now = Math.floor(Date.now() / step) * step;
+    const row = (time: number, mid: number) => ({ ts: new Date(time).toISOString(), mid });
+    mocks.page.mockResolvedValueOnce({ data: Array.from({ length: 200 }, (_, i) => row(now - (200 - i) * step, 1)), error: null });
+    const first = await loadRecorded(30, now, 'XAUUSDT');
+    mocks.page.mockResolvedValueOnce({ data: Array.from({ length: 48 }, (_, i) => row(now - 36 * step + (i - 1) * step, 2)), error: null });
+    const next = await loadRecorded(30, now + 60000, 'XAUUSDT');
+    expect(Date.parse(String(mocks.rpc.mock.calls[1]?.[1]?.from))).toBe(now - step - 180000);
+    expect(first).toHaveLength(200);
+    const times = next.map(r => Date.parse(r.ts));
+    expect(times.every((t, i) => i === 0 || t - (times[i - 1] ?? 0) === step)).toBe(true);
+    expect(times[0]).toBe(now - 200 * step);
+    expect(next.at(-1)?.mid).toBe(2);
+  });
+  it('an older cutoff never reuses rows from after it', async () => {
+    const now = Date.now();
+    mocks.page.mockResolvedValue({ data: [{ ts: new Date(now - 10000).toISOString() }], error: null });
+    await loadRecorded(5, now, 'ETHUSDT'); await loadRecorded(5, now - 120000, 'ETHUSDT');
+    expect(Date.parse(String(mocks.rpc.mock.calls[1]?.[1]?.from))).toBeLessThan(now - 299000);
+  });
   it('surfaces status read failures', async () => {
     mocks.page.mockResolvedValue({ data: null, error: { message: 'status unavailable' } });
     await expect(loadRecorderStatus('BTCUSDT')).rejects.toThrow('status unavailable');
@@ -94,6 +114,13 @@ describe('recorded heatmap history', () => {
     expect(col.data.length).toBe(ROWS);
     expect(col.data.reduce((a, b) => a + b, 0)).toBe(1500);
     expect(col.time).toBe(Date.parse('2026-01-01T00:00:00Z'));
+  });
+  it('spreads a wide recorded row over the finer heatmap rows without changing its total', () => {
+    const col = snapshotToColumn({ ts: '2026-12-29T10:00:00Z', source: 'binance', mid: 3600, step: .5, base: 3599, bids: [100, 200, 0, 0], asks: [0, 0, 300, 400] }, .05);
+    const at = (price: number) => col.data[Math.floor(price / .05 + 1e-6) - col.origin] ?? 0;
+    expect(col.data.reduce((a, b) => a + b, 0)).toBeCloseTo(1000, 2);
+    for (let i = 0; i < 10; i++) { expect(at(3599 + i * .05)).toBeCloseTo(10, 3); expect(at(3600.5 + i * .05)).toBeCloseTo(40, 3); }
+    expect(at(3598.95)).toBe(0); expect(at(3601)).toBe(0);
   });
   it('keeps one column per slot', () => {
     const cols = [0, 1000, 5000, 6000, 10000].map(time => ({ time, origin: 0, data: new Float32Array(0), trades: new Map(), price: 1, gap: false }));

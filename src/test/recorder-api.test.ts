@@ -35,6 +35,23 @@ describe('recorder transport and pair discovery', () => {
     for (let i = 0; i < 5; i++) await expect(api.recorderRead('heatmap', 'NOTSTOREDUSDT')).rejects.toThrow('unavailable');
     expect(calls).toHaveLength(1); expect(api.isRecordedSymbol('NOTSTOREDUSDT')).toBe(false);
   });
+  it('a pair recorded for the heatmap only never switches the other tools to history', async () => {
+    const fetcher = vi.fn(async (input: string | URL) => new Response(JSON.stringify(String(input).endsWith('/pairs') ? { pairs: [], heatmap: ['XAUUSDT'] } : [])));
+    vi.stubGlobal('fetch', fetcher);
+    const api = await import('@/lib/recorder-api'); await api.ensureRecordedPairs();
+    expect(api.isRecordedHeatmap('XAUUSDT')).toBe(true); expect(api.isRecordedSymbol('XAUUSDT')).toBe(false); expect(api.isRecordedHeatmap('BTCUSDT')).toBe(false);
+    for (const kind of ['footprint', 'cvd', 'profile'] as const) await expect(api.recorderRead(kind, 'XAUUSDT')).rejects.toThrow('unavailable');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await api.recorderRead('heatmap', 'XAUUSDT'); await api.recorderRead('status', 'XAUUSDT');
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+  it('a recorder that stops answering leaves the heatmap pair live-only, without retries', async () => {
+    const api = await import('@/lib/recorder-api');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ pairs: [], heatmap: ['XAUUSDT'] })))); await api.ensureRecordedPairs();
+    const down = vi.fn().mockRejectedValue(new Error('offline')); vi.stubGlobal('fetch', down);
+    for (let i = 0; i < 3; i++) await expect(api.recorderRead('heatmap', 'XAUUSDT')).rejects.toThrow('unavailable');
+    expect(down).toHaveBeenCalledTimes(1); expect(api.isRecordedHeatmap('XAUUSDT')).toBe(false);
+  });
   it('signed-out visitors make no API requests', async () => {
     auth.getSession.mockResolvedValue({ data: { session: null }, error: null });
     const api = await import('@/lib/recorder-api');
