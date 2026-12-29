@@ -52,6 +52,18 @@ describe('recorder transport and pair discovery', () => {
     for (let i = 0; i < 3; i++) await expect(api.recorderRead('heatmap', 'XAUUSDT')).rejects.toThrow('unavailable');
     expect(down).toHaveBeenCalledTimes(1); expect(api.isRecordedHeatmap('XAUUSDT')).toBe(false);
   });
+  it('gold footprint asks its own reading for the start, so a missing reader turns it live-only at once', async () => {
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => { const url = new URL(String(input));
+      if (url.pathname.endsWith('/pairs')) return new Response(JSON.stringify({ pairs: [], tools: ['XAUUSDT'], heatmap: ['XAUUSDT'] }));
+      asked.push(url.pathname.split('/').pop() + ':' + url.searchParams.get('bin')); return new Response('{}', { status: 502 }); }));
+    const api = await import('@/lib/recorder-api'), fp = await import('@/lib/footprint-recorded'); await api.ensureRecordedPairs();
+    expect(api.isRecordedTool('XAUUSDT', 'footprint')).toBe(true);
+    expect(await fp.ensureRecordingStart('XAUUSDT', 'footprint')).toBeNull();
+    expect(asked).toEqual(['footprint:0.1']);
+    expect(api.isRecordedTool('XAUUSDT', 'footprint')).toBe(false);
+    expect(api.isRecordedTool('XAUUSDT', 'cvd')).toBe(true); expect(api.isRecordedHeatmap('XAUUSDT')).toBe(true);
+  });
   it('gold trade tools are recorded only when the service names them; one failing read leaves the others on', async () => {
     const fetcher = vi.fn(async (input: string | URL) => { const url = String(input);
       if (url.endsWith('/pairs')) return new Response(JSON.stringify({ pairs: [], tools: ['XAUUSDT'], heatmap: ['XAUUSDT'], exchanges: { XAUUSDT: ['binance', 'bybit'] } }));

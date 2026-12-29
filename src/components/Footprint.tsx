@@ -100,7 +100,7 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
         const ms = minutes * 60000, d0 = data[Math.max(0, lo - 3)], d1 = data[Math.min(data.length - 1, hi + 3)];
         if (d0 && d1) { const from = Math.max(recStart, Number(d0.time) * 1000), to = Math.min(Date.now(), Number(d1.time) * 1000 + ms); if (to > from) need = pagesFor(from, to, bin); }
         if (need.length) void ensurePages(spec.minMove, bin, need, symbol, page => openPageMs(symbol, tail.start, page)).then(changed => { if (changed) schedule(); });
-      } else if (recorded) void ensureRecordingStart(symbol).then(t => { if (t !== null) schedule(); });
+      } else if (recorded) void ensureRecordingStart(symbol, 'footprint').then(t => { if (t !== null) schedule(); });
       const first = since(store);
       const live = `Footprint data since ${first === null ? '—' : new Date(first).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}${joined ? '' : ` · Real trades from ${SOURCE_NAME[source]} only`}`;
       note.textContent = recorded
@@ -138,7 +138,7 @@ export function Footprint({ chartRef, hostRef, source, symbol, settings, spec, m
     };
     const refresh = setInterval(() => { if (!dragging && !timer) recalculate(); }, 1000);
     const filler = setInterval(backfill, 4000);
-    if (recordedPair && !toolDemoEnabled()) void ensureRecordingStart(symbol).then(() => schedule());
+    if (recordedPair && !toolDemoEnabled()) void ensureRecordingStart(symbol, 'footprint').then(() => schedule());
     const initialBackfill = setTimeout(backfill, 600);
     recalculate();
     return () => {

@@ -5,7 +5,7 @@
 import { finishCandle, type Cell, type FootprintCandle, type ImbalanceRule } from './footprint-data';
 
 import { isRecordedSymbol, isRecordedTool, recorderRead, recorderSession } from './recorder-api';
-import { joinsExchanges, recordedLevelTicks } from './heatmap-exchange';
+import { joinsExchanges, RECORDED_LEVEL, recordedLevelTicks } from './heatmap-exchange';
 export const isRecordedFootprint = (symbol: string) => isRecordedTool(symbol, 'footprint');
 const HOUR = 3600000;
 export const MAX_PAGES = 36;
@@ -102,13 +102,14 @@ export async function ensurePages(tick: number, binTicks: number, indexes: numbe
 const starts = new Map<string, { first: number | null; at: number }>();
 export const recordingStartMs = (symbol = '') => starts.get(symbol)?.first ?? null;
 export const setRecordingStart = (ms: number | null, symbol = '') => { starts.set(symbol, { first: ms, at: 0 }); };
-export async function ensureRecordingStart(symbol: string): Promise<number | null> {
+/** `kind` = the reading that tells gold's start. Footprint asks its own, so a failing one turns Footprint live-only at once. */
+export async function ensureRecordingStart(symbol: string, kind: 'cvd' | 'footprint' = 'cvd'): Promise<number | null> {
   const hit = starts.get(symbol);
   if (hit && Date.now() - hit.at < 300000) return hit.first;
   try {
     if (joinsExchanges(symbol) && !isRecordedSymbol(symbol)) {
       // Trades of both exchanges count from the later of their two starts, which the reading itself tells.
-      const to = Math.floor(Date.now() / 60000) * 60000, raw = await recorderRead<{ first: string | null }>('cvd', symbol, { from: to - 60000, to });
+      const to = Math.floor(Date.now() / 60000) * 60000, raw = await recorderRead<{ first: string | null }>(kind, symbol, { from: to - 60000, to, ...(kind === 'footprint' ? { bin: RECORDED_LEVEL } : {}) });
       const t = raw?.first ? Date.parse(raw.first) : NaN, first = Number.isFinite(t) ? t : null;
       starts.set(symbol, { first, at: Date.now() });
       return first;
