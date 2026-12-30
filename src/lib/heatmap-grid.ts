@@ -54,11 +54,11 @@ function coverOfAll(books: readonly Column[]): Column['cover'] {
   });
 }
 
-/** One slot from the columns inside it: mean book, all trades, every price in order. */
+/** One slot from the columns inside it: mean book (live ones and taller saved rows are not mixed, the live ones count), all trades, every price in order. */
 export function joinColumns(part: readonly Column[], time: number, bucket: number): Column {
   const only = part[0]!;
   if (part.length === 1) return only.time === time ? only : { ...only, time };
-  const last = part[part.length - 1]!, books = part.filter(isBook), priced = part.filter(c => !c.gap && !c.empty && Number.isFinite(c.price));
+  const last = part[part.length - 1]!, all = part.filter(isBook), fine = all.filter(c => !c.rowStep), books = fine.length ? fine : all, priced = part.filter(c => !c.gap && !c.empty && Number.isFinite(c.price));
   const price = (priced[priced.length - 1] ?? last).price;
   let origin = last.origin, data: Float32Array = last.data;
   if (books.length) {
@@ -164,6 +164,16 @@ export const wheelAct = (sx: number, sy: number, shift: boolean, ctrl: boolean, 
   shift || Math.abs(sx) > Math.abs(sy) ? 'move' : ctrl || !overPlot ? 'price' : 'zoom';
 
 export const ZOOM_MIN = 2, ZOOM_MAX = 60, ZOOM_MAX_RECORDED = 240; // minutes on screen: the closest look, the live hour, and with recorded history
+/** How far from the prices on screen a far picture still looks, as a share of the price: about where a saved book ends. */
+export const FAR_REACH = .005;
+/** The price range of a picture zoomed far out: never taller than the prices on screen with the book's reach on both sides,
+ *  because beyond it nothing was ever seen and empty space would read as "no orders". The prices stay inside it. */
+export function farPriceView(view: PriceView, wanted: number, extent: { lo: number; hi: number }, reach: number, most: number): PriceView {
+  const cap = Math.max(most, extent.hi - extent.lo + reach * 2);
+  if (!(wanted > cap)) return view;
+  const pad = Math.max(0, (cap - (extent.hi - extent.lo)) / 2 * .9), mid = (extent.lo + extent.hi) / 2;
+  return { center: Math.max(mid - pad, Math.min(mid + pad, view.center)), band: cap };
+}
 /** Minutes on screen after a wheel turn: about a tenth per notch as on the candle chart, less for the small steps of a touchpad. */
 export function wheelZoom(windowMin: number, dy: number, max: number): number {
   return clampWindow(windowMin * Math.exp(Math.max(-1, Math.min(1, dy / 100)) * .1), max);
@@ -199,6 +209,7 @@ export function liveZoom(windowMin: number, factor: number, x: number, now: numb
 export const loadSpan = (windowMin: number): number => [5, 15, 30, 60].find(m => m >= windowMin) ?? ZOOM_MAX_RECORDED;
 export function windowLabel(windowMin: number): string {
   const m = Math.round(windowMin), h = Math.floor(m / 60);
+  if (h >= 24) { const d = Math.floor(h / 24); return h % 24 ? `${d}d ${h % 24}h` : `${d}d`; }
   return m <= 60 ? `${m}m` : m % 60 ? `${h}h ${m % 60}m` : `${h}h`;
 }
 /** Dragging the price axis from `from` to `to` (px from the top): how much the price range grows, by the candle chart's own rule. */
@@ -211,6 +222,8 @@ export function axisDragScale(from: number, to: number, height: number): number 
 export const holdsPrice = (view: PriceView, price: number) => Math.abs(price - view.center) <= view.band * .46;
 /** A range set by hand keeps its height; it only moves on when the price leaves it. */
 export const followPriceView = (current: PriceView, price: number): PriceView => holdsPrice(current, price) ? current : { center: price, band: current.band };
+/** The range moved just so far that the price is inside it, well off the edge. */
+export const keepPrice = (view: PriceView, price: number): PriceView => ({ center: Math.max(price - view.band * .3, Math.min(price + view.band * .3, view.center)), band: view.band });
 /** True while any price on screen, or a book reaching `reach` to both sides of it, can be seen in the range. */
 export const showsMarket = (view: PriceView, extent: { lo: number; hi: number }, reach: number) =>
   view.center + view.band / 2 > extent.lo - reach && view.center - view.band / 2 < extent.hi + reach;

@@ -41,7 +41,7 @@ describe('heatmap time navigation grid', () => {
   });
   it('pages 1000 snapshots per request and keeps 7 days of history', () => {
     expect(pageEvery(15)).toBe(5);
-    expect(pageEvery(10080)).toBe(210);
+    expect(pageEvery(10080)).toBe(600);
     expect(pageSpanMs(5)).toBe(5000000);
     expect(RECORDED_RETENTION_MS).toBe(7 * 86400000);
   });

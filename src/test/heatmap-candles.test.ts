@@ -39,8 +39,8 @@ describe('candles over the heatmap', () => {
 });
 
 describe('saved heatmap settings', () => {
-  it('starts with contrast 1, candles and soft rows on, extra markers and panels off', () => {
-    expect(DEFAULT_PRO).toMatchObject({ contrast: 1, candles: true, candleSec: 0, soft: true, volume: true, cvd: false, imbalance: false, pulled: false, iceberg: false, absorption: false });
+  it('starts with contrast 1, candles on and flat rows, extra markers and panels off', () => {
+    expect(DEFAULT_PRO).toMatchObject({ contrast: 1, candles: true, candleSec: 0, soft: false, volume: true, cvd: false, imbalance: false, pulled: false, iceberg: false, absorption: false });
     expect(restoreProSettings(JSON.stringify({ svp: false }))).toMatchObject({ look: HEATMAP_LOOK, candles: true, svp: true });
   });
   it('a save from before the new look starts with it once; later choices are kept', () => {

@@ -34,7 +34,8 @@ export function paintField(
     for (let r = 0; r < R; r++) data[R - 1 - r] = q[c * R + r]! * price;
     book.push({ time: c, origin: 0, data, trades: new Map(), price: 0, gap: false });
   }
-  const scale = bookScale(null, book, rows, R - 1, g, DEFAULT_PRO.lowCut, DEFAULT_PRO.highCut, 0);
+  // The made-up book is evener than a real one: its smaller half stays black, as the small orders of a real book do.
+  const scale = bookScale(null, book, rows, R - 1, g, 42, DEFAULT_PRO.highCut, 0);
   const lo = scale?.lo ?? 0;
   const hi = scale?.hi ?? 1;
   const cv = make(width, rows);

@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { heatPos, recordedLift } from '@/lib/heatmap-pro';
+import { heatPos, priceScale, recordedLift, scaleColumns, usualBend } from '@/lib/heatmap-pro';
 import { HEAT_LOOK } from '@/lib/heatmap-paint';
 import { colorFor, heatColor } from '@/lib/heatmap-data';
 
 const lo = 10_000, hi = 5_000_000;
 describe('where a resting size sits on the scale', () => {
-  it('follows the size itself, so ordinary depth (200k USDT beside 5M) stays near black', () => {
+  it('follows the size itself, so ordinary depth (200k USDT beside 5M) stays dark blue, far from yellow', () => {
     expect(heatPos(200_000, lo, hi)).toBeLessThan(.05);
     expect(heatPos((lo + hi) / 2, lo, hi)).toBeCloseTo(.5);
-    expect(Math.max(...heatColor(heatPos(200_000, lo, hi)))).toBeLessThan(60);
+    const [r, g, b] = heatColor(heatPos(200_000, lo, hi)); expect(r).toBeLessThan(30); expect(b).toBeGreaterThan(g); expect(b).toBeLessThan(145);
   });
   it('ends at the largest order and starts at the smallest', () => {
     expect([0, lo, hi, hi * 4].map(v => heatPos(v, lo, hi))).toEqual([0, 0, 1, 1]);
@@ -40,4 +40,26 @@ describe('the one heatmap colour scale', () => {
     expect(HEAT_LOOK.ground).toBe(`rgb(${heatColor(0).join(',')})`);
   });
   it('leaves the scale of the login page drawing as it was', () => { expect(colorFor(1)).toEqual([255, 255, 245]); });
+});
+
+describe('the colour range at every time zoom', () => {
+  const N = 400, mid = 35_000;
+  // One book: small orders in every 0.1 row and a large one here and there. A saved row spreads its total over five buckets.
+  const live = (time: number, big = 60) => ({ time, origin: mid - N / 2, price: mid / 10, trades: new Map(), data: Float32Array.from({ length: N }, (_, i) => i % big === 7 ? 900_000 : 2_000 + (i * 37 % 90) * 300) }) as never;
+  const saved = (time: number, big = 12, size = 180_000) => ({ time, origin: mid - N / 2, price: mid / 10, trades: new Map(), rowStep: .5, recorded: true, data: Float32Array.from({ length: N }, (_, i) => Math.floor(i / 5) % big === 1 ? size : 3_000 + (Math.floor(i / 5) * 37 % 90) * 200) }) as never;
+  const second = Array.from({ length: 60 }, (_, i) => live(1e6 + i * 1000)), hour = Array.from({ length: 200 }, (_, i) => saved(i * 1000));
+  const scale = priceScale(null, scaleColumns(hour, second), 1, 25, 97, 0)!;
+  it('is measured on the live seconds themselves, not on the few joined columns a long window leaves', () => {
+    const joined = live(1e6, 3);
+    expect(scaleColumns([...hour, joined], second)).toHaveLength(260);
+    expect(priceScale(null, scaleColumns([...hour, joined], second), 1, 25, 97, 0)).toMatchObject({ lo: scale.lo, hi: scale.hi });
+    expect(scaleColumns(hour, [])).toHaveLength(200);
+  });
+  it('zoomed in on a few saved books full of large orders, their colours stay as they were', () => {
+    const close = priceScale(scale, scaleColumns([saved(10_000, 2, 900_000), saved(11_000, 2, 900_000)], second), 1, 25, 97, 9_000)!;
+    expect(close).toMatchObject({ lift: scale.lift, bend: scale.bend, joined: true });
+  });
+  it('the usual saved row is brought to the usual live one, the largest stays the largest', () => {
+    const bend = usualBend(.02, .1); expect(.1 ** bend).toBeCloseTo(.02); expect(1 ** bend).toBe(1); expect(usualBend(.1, .02)).toBe(1);
+  });
 });

@@ -82,7 +82,8 @@ describe('going back in time', () => {
 describe('a browser that saved the older look', () => {
   it('gets the new colours once and keeps its own bubble size', () => {
     const p = restoreProSettings(JSON.stringify({ look: 2, contrast: 2.6, highCut: 99.5, bubbleScale: 1.4 }));
-    expect(p).toMatchObject({ look: 3, contrast: 1, highCut: 97, bubbleScale: 1.4 });
-    expect(restoreProSettings(JSON.stringify({ look: 3, contrast: 2.6 })).contrast).toBe(2.6);
+    expect(p).toMatchObject({ look: 4, contrast: 1, highCut: 97, bubbleScale: 1.4 });
+    expect(restoreProSettings(JSON.stringify({ look: 3, contrast: 2.6, soft: true }))).toMatchObject({ look: 4, contrast: 2.6, soft: false });
+    expect(restoreProSettings(JSON.stringify({ look: 4, soft: true })).soft).toBe(true);
   });
 });

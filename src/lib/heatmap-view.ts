@@ -40,13 +40,15 @@ export const colorLut = () => front ??= lutOf(colorFor);
 
 // Soft rows: a large size also tints the rows beside it, so a line glows instead of ending in a hard edge. Only the
 // picture is softened: a row never looks smaller than it is, and hover, walls and the book keep the exact sizes.
+/** Rows this tall (px) are drawn flat, with sharp edges, also with soft rows switched on. */
+export const SOFT_BELOW_PX = 5;
 export const SOFT_NEAR = .7, SOFT_FAR = .36, SOFT_BETWEEN = .9;
 let tones = new Float32Array(0);
 // Write one column's pixels into an RGBA buffer `width` pixels wide at column x: grouped rows from the top bucket down,
 // price-only transparent, gaps dim, tiny sizes transparent. `lift` strengthens recorded rows (see recordedLift).
 // `cell`: a screen row holding several rows of this many buckets takes the colour of the largest one, so an order looks the
 // same however many rows are joined; without it the joined rows count as one order.
-export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col: Column, rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, least = 0, soft = false, lift = 1, cell = g) {
+export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col: Column, rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, least = 0, soft = false, lift = 1, cell = g, bend = 1) {
   const table = heatLut(contrast), data = col.data, n = data.length;
   if (tones.length < rows + 4) tones = new Float32Array(rows + 4);
   for (let r = -2; r < rows + 2; r++) {
@@ -55,7 +57,7 @@ export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col:
       const i = rowTop - k; if (i >= 0 && i < n) sum += data[i]!;
       if ((k + 1) % cell === 0 || k === g - 1) { if (sum > value) value = sum; sum = 0; }
     }
-    tones[r + 2] = value > 0 && value >= least ? heatPos(value * lift, lo, hi) : 0;
+    tones[r + 2] = value > 0 && value >= least ? heatPos(bend > 1 && value * lift < hi ? hi * (value * lift / hi) ** bend : value * lift, lo, hi) : 0;
   }
   const alpha = col.priceOnly ? 0 : col.gap ? 70 : 255;
   for (let r = 0; r < rows; r++) {
@@ -68,7 +70,7 @@ export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col:
 
 type Ctx2D = Pick<CanvasRenderingContext2D, 'createImageData' | 'putImageData'>;
 // Paint many slots with one ImageData per contiguous run of slots (one blit per run, not per column).
-export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, least = 0, soft = false, recorded = { lift: 1, row: 0 }, cell = g): number {
+export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], rows: number, topIdx: number, g: number, lo: number, hi: number, contrast: number, least = 0, soft = false, recorded: { lift: number; row: number; bend?: number } = { lift: 1, row: 0 }, cell = g): number {
   if (!todo.length || rows <= 0) return 0;
   todo.sort((a, b) => a.slot - b.slot);
   let runs = 0;
@@ -76,7 +78,7 @@ export function paintSlots(ctx: Ctx2D, todo: { slot: number; col: Column }[], ro
     let j = i + 1;
     while (j < todo.length && todo[j]!.slot === todo[j - 1]!.slot + 1) j++;
     const width = j - i, img = ctx.createImageData(width, rows);
-    for (let k = i; k < j; k++) fillColumn(img.data, width, k - i, todo[k]!.col, rows, topIdx, g, lo, hi, contrast, least, soft, recordedLift(recorded.lift, todo[k]!.col.rowStep, recorded.row), cell);
+    for (let k = i; k < j; k++) fillColumn(img.data, width, k - i, todo[k]!.col, rows, topIdx, g, lo, hi, contrast, least, soft, recordedLift(recorded.lift, todo[k]!.col.rowStep, recorded.row), cell, todo[k]!.col.rowStep ? recorded.bend : 1);
     ctx.putImageData(img, todo[i]!.slot, 0);
     runs++; i = j;
   }

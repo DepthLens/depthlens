@@ -8,6 +8,7 @@ import { recorderRead, recorderSession } from './recorder-api';
 import { joinRecorded } from './heatmap-exchange';
 import type { TradeSource } from './live-price';
 import { coverOf, type Cover } from './heatmap-saved';
+import { joinColumns } from './heatmap-grid';
 /** Binance keeps its old cache names and request; another exchange has its own. */
 const named = (symbol: string, exchange: TradeSource) => exchange === 'binance' ? symbol : `${symbol}~${exchange}`;
 async function readRows(symbol: string, exchange: TradeSource, params: Record<string, string | number>): Promise<RecordedSnapshot[]> {
@@ -17,11 +18,16 @@ async function readRows(symbol: string, exchange: TradeSource, params: Record<st
   return data;
 }
 export const LONG_WINDOWS = [240] as const; // 4h only; older days via scroll-back and Go to
-const MAX_COLS = 2880;
+const MAX_COLS = 2880, FAR_COLS = 1440;
+/** The steps a long window is read in, in seconds. A few fixed ones, so zooming keeps finding the pages it already has. */
+const EVERY_SECS = [5, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
 
-// Seconds between columns so a window never needs more than MAX_COLS columns (min 5s, the recording rate).
+// Seconds between columns: 5s (the recording rate) up to 4 hours, then coarser steps, so the whole recording fits one screen
+// for about the same traffic as 4 hours. Each step holds one saved book and every trade of its time.
 export function recordedEvery(windowMin: number): number {
-  return Math.max(5, Math.ceil((windowMin * 60) / MAX_COLS));
+  const secs = windowMin * 60;
+  if (secs / 5 <= MAX_COLS) return 5;
+  return EVERY_SECS.find(s => secs / s <= FAR_COLS) ?? 3600;
 }
 
 // Re-bin a 150-row snapshot (USDT notional per row) into the heatmap's own bucket grid.
@@ -80,7 +86,7 @@ const OVERLAP_MS = 180000, FULL_EVERY_MS = 1800000;
 function refreshFrom(known: { fullAt: number; rows: RecordedSnapshot[] } | undefined, every: number, from: number): number {
   const last = known && Date.now() - known.fullAt < FULL_EVERY_MS ? Date.parse(known.rows.at(-1)?.ts ?? '') : NaN;
   const step = every * 1000;
-  return Number.isFinite(last) ? Math.max(from, Math.floor((last - OVERLAP_MS) / step) * step) : from;
+  return Number.isFinite(last) ? Math.max(from, Math.floor((last - Math.max(OVERLAP_MS, step)) / step) * step) : from;
 }
 const joinRows = (known: readonly RecordedSnapshot[], fresh: RecordedSnapshot[], from: number, since: number): RecordedSnapshot[] =>
   since <= from ? fresh : [...known.filter(r => { const t = Date.parse(r.ts); return t >= from && t < since; }), ...fresh];
@@ -124,14 +130,32 @@ export function historyRange(rows: readonly RecordedSnapshot[]): { from: number;
   return times.length ? { from: Math.min(...times), to: Math.max(...times), count: times.length } : null;
 }
 
+/** Books of the live buffer that stand alone or in a short run: a hidden tab keeps about one a minute, a page that reopens
+ *  a few at a time. Drawn between recorded ones they make stripes, and one such second holds a whole minute of trades, so
+ *  the recording is used wherever it has that moment too. */
+export function sparseBooks(live: readonly Column[]): Set<Column> {
+  const out = new Set<Column>(); let run: Column[] = [];
+  const close = () => { if (run.length < SPARSE_RUN) for (const c of run) out.add(c); run = []; };
+  for (const c of live) {
+    if (c.gap || c.priceOnly || c.empty) continue;
+    if (run.length && c.time - run[run.length - 1]!.time > SPARSE_GAP_MS) close();
+    run.push(c);
+  }
+  // The run still going on is the live book itself, however new it is.
+  if (!(run.length && live[live.length - 1]!.time - run[run.length - 1]!.time <= SPARSE_GAP_MS && Date.now() - run[run.length - 1]!.time <= SPARSE_GAP_MS)) close();
+  return out;
+}
+const SPARSE_RUN = 8, SPARSE_GAP_MS = 3500;
+
 // Fill the holes of a short (≤60 min) live window with recorded snapshots, one column per second.
-// Live order book columns always win; a recorded snapshot only covers seconds where the live buffer has
+// Live order book columns always win (apart from lone ones, see sparseBooks); a recorded snapshot only covers seconds where the live buffer has
 // a gap, price-only backfill, or nothing at all (no live book column within 2 s). Trades and price from
 // the live column are kept so bubbles and the price line stay real.
 export function fillGaps(live: readonly Column[], recorded: readonly Column[], fromMs: number, toMs: number): { cols: Column[]; filled: number } {
   const bySec = new Map<number, Column>();
   for (const c of live) if (c.time >= fromMs && c.time <= toMs) bySec.set(Math.floor(c.time / 1000), c);
-  const isBook = (c: Column | undefined) => !!c && !c.gap && !c.priceOnly;
+  const lone = sparseBooks(live);
+  const isBook = (c: Column | undefined) => !!c && !c.gap && !c.priceOnly && !lone.has(c);
   const rec = recorded.filter(c => Number.isFinite(c.time)).sort((a, b) => a.time - b.time);
   const out: Column[] = [];
   let j = -1, filled = 0;
@@ -143,7 +167,7 @@ export function fillGaps(live: readonly Column[], recorded: readonly Column[], f
     const hit = j >= 0 ? rec[j] : undefined;
     if (hit && s * 1000 - hit.time < 10000) {
       const exact = Math.floor(hit.time / 1000) === s;
-      out.push({ ...hit, time: s * 1000, trades: own?.trades.size ? own.trades : exact ? hit.trades : new Map(), price: own && !hit.recorded && Number.isFinite(own.price) ? own.price : hit.price, gap: false, priceOnly: hit.priceOnly ?? false });
+      out.push({ ...hit, time: s * 1000, trades: own?.trades.size && !lone.has(own) ? own.trades : exact ? hit.trades : new Map(), price: own && !hit.recorded && Number.isFinite(own.price) ? own.price : hit.price, gap: false, priceOnly: hit.priceOnly ?? false });
       filled++;
       continue;
     }
@@ -159,6 +183,16 @@ export const RECORDED_RETENTION_MS = 7 * 86400000;
 const oldestRecorded = new Map<string, number>();
 export const setRecordedOldest = (ms: number | null, symbol = '') => { if (ms !== null && Number.isFinite(ms)) oldestRecorded.set(symbol, ms); else oldestRecorded.delete(symbol); };
 export const recordedOldestMs = (now = Date.now(), symbol = '') => oldestRecorded.get(symbol) ?? now - RECORDED_RETENTION_MS;
+/** How far out the time can be zoomed, in minutes: everything recorded for the pair, once it is known when that began. */
+export const FARTHEST_MIN = 14 * 1440;
+export const farthestWindow = (now: number, symbol: string, least: number): number => { const first = oldestRecorded.get(symbol); return first === undefined ? least : Math.max(least, Math.min(FARTHEST_MIN, Math.ceil((now - first) / 60000 * 1.03))); };
+/** Columns read at a coarser step, held until the next one, as a stand-in while the finer ones are still on their way. */
+export function heldColumns(cols: readonly Column[], heldMs: number, stepMs: number, fromMs: number, toMs: number): Column[] {
+  if (heldMs <= stepMs) return cols.filter(c => c.time >= fromMs && c.time < toMs);
+  const out: Column[] = [];
+  for (const c of cols) for (let t = c.time, first = true; t < c.time + heldMs && t < toMs; t += stepMs, first = false) if (t >= fromMs) out.push(first ? c : { ...c, time: t, trades: new Map() });
+  return out;
+}
 export type RetentionStats = { first: string | null; last: string | null; bytes: number; budget: number; perDay: number | null; oldestRemovedDay: string | null; warning: string | null };
 export async function loadRetentionStats(symbol: string): Promise<RetentionStats | null> {
   const data = await recorderRead<{ retention: RetentionStats }>('status', symbol);
@@ -232,9 +266,10 @@ export async function loadPageOf(exchanges: readonly TradeSource[], every: numbe
 export function clearRecordedPages() { pages.clear(); inflight.clear(); pageUser = null; }
 
 // A time-linear grid of columns for a past range: one slot per `stepSec`. Live book columns win, then
-// recorded snapshots, then live price-only/gap columns. Slots with nothing stay `empty` (drawn blank,
+// recorded snapshots, then lone live books (see sparseBooks) and live price-only/gap columns. Slots of more than the five
+// seconds of a recorded one are read from the recording first: its trades are the whole slot's. Slots with nothing stay `empty` (drawn blank,
 // labelled "No data recorded") so missing time is never filled with made-up liquidity.
-export function buildNavColumns(live: readonly Column[], recorded: readonly Column[], fromMs: number, toMs: number, stepSec: number): Column[] {
+export function buildNavColumns(live: readonly Column[], recorded: readonly Column[], fromMs: number, toMs: number, stepSec: number, bucket?: number): Column[] {
   const step = Math.max(1, Math.round(stepSec)) * 1000;
   const start = Math.floor(fromMs / step) * step, slots = Math.max(0, Math.ceil((toMs - start) / step));
   const isBook = (c: Column | undefined) => !!c && !c.gap && !c.priceOnly && !c.empty;
@@ -251,8 +286,15 @@ export function buildNavColumns(live: readonly Column[], recorded: readonly Colu
   const ranks = new Map<number, number>();
   if (step === 1000) for (const c of base) put(c, isBook(c) ? 0 : 2, ranks);
   else {
-    for (const c of inRange) put(c, isBook(c) ? 0 : 2, ranks);
-    for (const c of recorded) put(c, 1, ranks);
+    const own = new Map<number, Column[]>(), lone = sparseBooks(inRange), known = new Set<number>();
+    for (const c of recorded) if (isBook(c)) known.add(Math.floor(c.time / 10000));
+    const rank = (c: Column) => !isBook(c) ? 3 : lone.has(c) || step > 5000 ? 2 : 0;
+    for (const c of inRange) {
+      if (lone.has(c) && known.has(Math.floor(c.time / 10000))) continue; // the recording holds this moment, trades included
+      put(c, rank(c), ranks); const s = Math.floor((c.time - start) / step), part = own.get(s); if (part) part.push(c); else own.set(s, [c]); }
+    for (const c of recorded) put(c, isBook(c) ? 1 : 2.5, ranks);
+    // Every second of a live slot counts, not only its first: joined, no trade in it is lost.
+    if (bucket) for (const [s, part] of own) if (part.length > 1 && part.includes(bySlot.get(s)!)) bySlot.set(s, joinColumns(isBook(bySlot.get(s)) ? part.filter(c => !c.gap) : part, start + s * step, bucket));
   }
   const out: Column[] = [];
   for (let s = 0; s < slots; s++) {

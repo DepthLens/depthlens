@@ -28,14 +28,15 @@ type Stops = readonly (readonly [number, readonly [number, number, number]])[];
 // The heatmap's one colour scale, from the smallest resting size (0) to the largest (1): near black → blue → white →
 // yellow → orange → red. Contrast never moves a size to another colour: it only takes the same scale from calm to vivid,
 // so the ground stays dark and small orders stay blue however high it is set.
+// Ordinary depth is spread over the blues, early on the scale, so quiet prices read as dark blue and not as empty.
 const HEAT_CALM: Stops = [
-  [0, [22, 30, 33]], [.05, [22, 38, 45]], [.16, [22, 53, 70]], [.3, [22, 75, 104]], [.46, [22, 97, 136]],
-  [.52, [62, 118, 143]], [.6, [147, 152, 155]], [.66, [153, 157, 118]], [.72, [160, 163, 36]], [.79, [162, 134, 33]],
-  [.86, [162, 92, 33]], [.92, [162, 60, 33]], [1, [162, 30, 33]],
+  [0, [22, 30, 33]], [.003, [22, 41, 50]], [.006, [22, 53, 70]], [.01, [22, 68, 93]], [.028, [22, 84, 117]], [.065, [22, 100, 142]], [.21, [22, 115, 163]],
+  [.52, [70, 139, 170]], [.58, [118, 158, 176]], [.63, [170, 179, 184]], [.67, [186, 188, 139]], [.72, [196, 198, 33]], [.79, [197, 169, 33]],
+  [.86, [197, 126, 33]], [.92, [197, 72, 33]], [1, [186, 30, 33]],
 ];
 const HEAT_VIVID: Stops = [
-  [0, [22, 30, 33]], [.05, [18, 46, 58]], [.16, [13, 72, 98]], [.3, [6, 106, 152]], [.46, [0, 139, 202]],
-  [.52, [84, 174, 215]], [.6, [212, 227, 232]], [.66, [242, 243, 170]], [.72, [252, 246, 24]], [.79, [255, 186, 0]],
+  [0, [22, 30, 33]], [.003, [18, 46, 58]], [.006, [14, 66, 90]], [.01, [10, 86, 121]], [.028, [6, 106, 152]], [.065, [2, 125, 181]], [.21, [0, 139, 202]],
+  [.52, [84, 174, 215]], [.58, [170, 208, 226]], [.63, [226, 235, 230]], [.67, [242, 243, 170]], [.72, [252, 246, 24]], [.79, [255, 186, 0]],
   [.86, [255, 110, 0]], [.92, [255, 56, 0]], [1, [232, 12, 0]],
 ];
 // Near-black navy → blue → cyan → yellow → orange → near-white: the login page's drawing, not the terminal or the front page.

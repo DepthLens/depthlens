@@ -96,7 +96,14 @@ export function detectWalls(cols: readonly Column[], bucket: number, lo: number,
     const t = c.time, q = rowBuckets(c, bucket), k = strengthOf(c, view), depthAt = (i: number) => savedDepth(c.cover, (i + .5) * bucket);
     if (t - prevTime > tol) { candidates.clear(); for (const w of [...live]) lose(w); }
     prevTime = t;
-    if (prevRows && prevRows !== q) candidates.clear(); // rows of another height: the minimum time starts again
+    // Rows of another height (saved ones beside live ones): an order that was already waiting goes on in the row it is now in.
+    if (prevRows && prevRows !== q) {
+      const waiting = [...candidates]; candidates.clear();
+      for (const [i, cand] of waiting) {
+        const from = i - (prevRows >> 1), at = look(c, { from, to: from + prevRows - 1 }, q, k).index, there = candidates.get(at);
+        if (!there || cand.start < there.start) candidates.set(at, cand);
+      }
+    }
     prevRows = q;
     if (Number.isFinite(c.price)) lastPrice = c.price;
     if (!Number.isFinite(lastPrice)) continue;

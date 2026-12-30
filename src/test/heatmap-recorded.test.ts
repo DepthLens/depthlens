@@ -104,8 +104,8 @@ describe('recorded heatmap history', () => {
   });
   it('uses 5s columns for 4h and thins longer windows to ≤2880 columns', () => {
     expect(recordedEvery(240)).toBe(5);
-    expect(recordedEvery(1440)).toBe(30);
-    expect(recordedEvery(10080)).toBe(210);
+    expect(recordedEvery(1440)).toBe(60);
+    expect(recordedEvery(10080)).toBe(600);
   });
   it('re-bins snapshot rows into the heatmap bucket grid as USDT notional', () => {
     const bids = Array(150).fill(0), asks = Array(150).fill(0);
@@ -148,10 +148,10 @@ describe('fillGaps', () => {
     expect(filled).toBeGreaterThan(0);
   });
   it('does not insert recorded columns next to live book columns (1 s timer jitter)', () => {
-    const live = [col(0), col(2000)];
-    const { cols, filled } = fillGaps(live, [col(0)], 0, 2000);
+    const at = [0, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000];
+    const { cols, filled } = fillGaps(at.map(col), [col(0)], 0, 9000);
     expect(filled).toBe(0);
-    expect(cols.map(c => c.time)).toEqual([0, 2000]);
+    expect(cols.map(c => c.time)).toEqual(at);
   });
 });
 
