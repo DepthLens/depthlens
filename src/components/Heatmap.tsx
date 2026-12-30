@@ -25,7 +25,7 @@ import { isBookPaused, subscribeRecorder } from '@/lib/recorder-api';
 import { ALONE_AFTER_MS, JOINED_EXCHANGES, joinsExchanges } from '@/lib/heatmap-exchange';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
 import { niceStep, depthRowSize } from '@/lib/tool-layout';
-import { FAR_REACH, farPriceView, keepPrice, SlotGrid, axisDragScale, earliestEnd, fitPriceView, followPriceView, holdsPrice, priceExtent, rowGrouping, showsMarket, slotSeconds, steadyPriceView, clampWindow, pinchStart, pinchZoom, liveZoom, wheelAct, wheelZoom, windowLabel, zoomedEnd, ZOOM_MAX, ZOOM_MAX_RECORDED, type Pinch, type PriceView } from '@/lib/heatmap-grid';
+import { SlotGrid, axisDragScale, earliestEnd, fitPriceView, followPriceView, holdsPrice, panView, priceExtent, rowGrouping, showsMarket, slotSeconds, steadyPriceView, pinchStart, pinchZoom, wheelAct, wheelShare, windowLabel, zoomView, ZOOM_MAX_RECORDED, ZOOM_MIN, type Pinch, type PriceView, type TimeView } from '@/lib/heatmap-grid';
 import { HEAT_LOOK, clockStep, drawCandle, drawNoData, drawSphere } from '@/lib/heatmap-paint';
 import { toolDemoEnabled, demoHeatmap } from '@/lib/tool-demo';
 import { SOFT_BELOW_PX, OFF_SLOTS, RecordedDecodeCache, bookGaps, capBubbles, paintSlots, windowSlotCount } from '@/lib/heatmap-view';
@@ -176,7 +176,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     // What each offscreen slot currently shows, so only new or changed visible columns are painted.
     const paintedTimes = new Float64Array(OFF_SLOTS).fill(NaN), paintedKind = new Uint8Array(OFF_SLOTS), paintedData: (Float32Array | null)[] = new Array(OFF_SLOTS).fill(null);
     let lastDraw: { cols: readonly Column[]; colW: number; x0: number; top: number; rows: number; g: number } = { cols: [], colW: 1, x0: 0, top: 0, rows: 0, g: 1 }, moreWork = false;
-    let pinch: { from: Pinch; windowMin: number; view: PriceView; x: number; y: number } | null = null; // two fingers on the chart
+    let pinch: { from: Pinch; time: TimeView; view: PriceView; x: number; y: number } | null = null; // two fingers on the chart
     let dragging = false, shownNow = NaN; // the last price of the time on screen
     const layout = { W: 0, HW: 0, least: 0, H: 0, panelsH: 0, ladderW: 0 };
     const markerEngine = new MarkerEngine(); let markerKey = '', markerAt = 0;
@@ -199,11 +199,10 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     // logicalN slots of stepMsCur always span the whole window, so 30m on screen really is 30 minutes.
     let logicalN = 0, stepMsCur = 1000;
     // The window the wheel last zoomed to, and the candle time on screen: a wheel zoom keeps it, a window picked in Edit fits its own.
-    /** A wheel zoom of the plot asks for this price range; `shown` is what the picture has of it (see farPriceView). */
-    let wheelBand: { wanted: number; shown: number } | null = null;
     let wheelWindow = 0, shownBarSec = 0;
-    // Where the present stands while a wheel zoom has moved it to the right of its usual place, as a share of the plot.
-    let nowAt = 0;
+    // Where the present stands once a zoom or a drag has moved it from its usual place, as a share of the plot; and how long the
+    // price range keeps fitting itself after one (longer while history for it is being read, `fitMost` at the latest).
+    let nowAt = 0, fitUntil = 0, fitMost = 0;
     const decodeCache = new RecordedDecodeCache(6000), DECODE_BUDGET = 400;
     // Recorded history is Binance BTCUSDT and loads whatever the live price source is.
     const recordedOn = () => !demo && recordedPair;
@@ -403,7 +402,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       if (layout.H !== H || layout.panelsH !== panelsH || layout.W !== W) setLayoutBox({ H, panelsH, right: cssW - W + 8 });
       // Live views leave room right of "now", where the book as it stands runs on; paused views use the whole width.
       const least = W - Math.round(W * (mobileRef.current ? BOOK_AHEAD_PHONE : BOOK_AHEAD));
-      const HW = navOn() ? W : c0.windowMin === wheelWindow ? Math.max(least, Math.min(W, Math.round(W * nowAt))) : least, aheadW = W - HW;
+      const HW = navOn() ? W : nowAt && c0.windowMin === wheelWindow ? Math.max(1, Math.min(W, Math.round(W * nowAt))) : least, aheadW = W - HW;
       Object.assign(layout, { W, HW, least, H, panelsH, ladderW });
       // Chart, price axis and side columns share the scale's own black, so they read as one ground.
       const cBg = HEAT_LOOK.ground, cText = HEAT_LOOK.text;
@@ -419,6 +418,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       const price = fixture ? demoPrice : priceNow() ?? cols.at(-1)?.price ?? NaN;
       // Auto-fit follows the price movement on screen, live or back in time; far walls are a zoom away. A range set by hand keeps
       // its height and moves on only when the price of the time shown leaves it, so going back never ends beside the market.
+      if (loadingShown && Date.now() < fitMost) fitUntil = Math.max(fitUntil, Date.now() + 800);
       const extent = priceExtent(cols), fresh = !Number.isFinite(view.current.center) || !(view.current.band > 0), span = depthSpan || buffer.bucket * 150;
       const shownPrice = navOn() ? [...cols].reverse().find(x => !x.empty && !x.gap && Number.isFinite(x.price))?.price ?? NaN : price;
       shownNow = shownPrice;
@@ -426,10 +426,9 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
         const area = extent ?? { lo: shownPrice, hi: shownPrice }, fit = () => fitPriceView(area, shownPrice, buffer.bucket, span);
         if (fresh) view.current = fit();
         // A stretch still being decoded has only part of its prices; the range waits for the rest.
-        else if (navOn() && moreWork) { /* keep the range */ }
-        else if (!hand && c.pro.autoFit) view.current = steadyPriceView(view.current, fit(), area, shownPrice);
+        else if (moreWork) { /* keep the range */ }
+        else if (!hand && c.pro.autoFit) view.current = Date.now() < fitUntil ? fit() : steadyPriceView(view.current, fit(), area, shownPrice);
         else if (!dragging && !pinch && (!hand || hand.follow || (navOn() && !showsMarket(view.current, area, span / 2)))) view.current = followPriceView(view.current, shownPrice);
-        if (hand && wheelBand && wheelBand.shown === view.current.band && !moreWork) { view.current = farPriceView(view.current, wheelBand.wanted, area, Math.min(span / 2, shownPrice * FAR_REACH), fit().band); wheelBand.shown = view.current.band; }
       }
       const center = view.current.center;
       if (!cols.length || !Number.isFinite(center)) {
@@ -599,7 +598,8 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
         alertMarkerAt = markerEngine.markers.at(-1)?.time ?? alertMarkerAt;
       }
       Object.assign(canvas.dataset, { walls: String(wallLabels.length), wallStatuses: wallLabels.map(l => l.text.split(' · ')[2]?.replace(/^[\d.]+% away$/, 'Active') ?? 'Active').join(',') });
-      Object.assign(canvas.dataset, { rows: String(rows), bucket: String(buffer.bucket), depthSpan: String(depthSpan), columnWidth: String(colW), demo: String(demo), normalizationAt: String(scale?.at ?? 0), scale: scale ? `${Math.round(scaleLo)}:${Math.round(scaleHi)}` : '' });
+      const axis = timeView();
+      Object.assign(canvas.dataset, { time: `${axis.span.toFixed(2)}:${(axis.now / W).toFixed(4)}`, rows: String(rows), bucket: String(buffer.bucket), depthSpan: String(depthSpan), columnWidth: String(colW), demo: String(demo), normalizationAt: String(scale?.at ?? 0), scale: scale ? `${Math.round(scaleLo)}:${Math.round(scaleHi)}` : '' });
       const history = cols.some(col => col.bar && col.priceOnly);
       const picked = c.pro.candles ? c.pro.candleSec : 0, fitSec = heatCandleSeconds(picked, colW, stepMs, history), barSec = !picked && c.windowMin === wheelWindow ? heldCandleSeconds(shownBarSec, fitSec, colW, stepMs, history) : fitSec, candleSec = c.pro.candles ? barSec : 0;
       shownBarSec = barSec;
@@ -612,12 +612,12 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
         ctx.globalAlpha = 1;
       }
       // Where no order book was saved the ground is striped and says so, so an empty stretch never reads as a broken picture.
-      const missing = recordedOn() ? bookGaps(cols) : [];
+      const known = cols.findIndex(x => !x.empty), missing = recordedOn() ? bookGaps(cols) : known > 2 ? [{ from: 0, to: known }] : [];
       for (const m of missing) {
         const a = Math.max(0, x0 + m.from * colW), b = x0 + m.to * colW; if (b - a < 8) continue;
         drawNoData(ctx, a, 0, b - a, H);
         const first = recordedOldestMs(Date.now(), symbol), before = (cols[m.to - 1]?.time ?? 0) <= first + 60000;
-        const lines = before ? ['Recording had not started yet', `It begins ${stamp(first)}`] : navPending.size > 0 || moreWork ? ['Loading history…'] : ['Nothing recorded here'];
+        const lines = !recordedOn() ? ['Nothing saved before this'] : before ? ['Recording had not started yet', `It begins ${stamp(first)}`] : navPending.size > 0 || moreWork ? ['Loading history…'] : ['Nothing recorded here'];
         ctx.font = '12px sans-serif'; ctx.textAlign = 'center';
         const wide = Math.max(...lines.map(l => ctx.measureText(l).width)) + 16; if (b - a < wide + 8) continue;
         const cx = (a + b) / 2, cy = H / 2; ctx.fillStyle = cBg; ctx.fillRect(cx - wide / 2, cy - 14, wide, lines.length * 17 + 8);
@@ -886,77 +886,51 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       start: (t0: number) => { const r = replayRef.current; r.on = true; r.playing = true; r.start = clampEnd(t0); r.t = r.start; heatTape.clear(); goTo(r.start); nav.current.end = r.start; },
       exit: () => { const r = replayRef.current; r.on = false; r.playing = false; tapeReplay.current = null; goLive(); },
     };
-    // Positive dx (drag right) moves into the past; reaching the current time resumes live follow.
-    const panTime = (dxPx: number) => {
-      if (!dxPx) return;
-      const W = layout.HW || canvas.getBoundingClientRect().width - AXIS_W;
-      const next = (nav.current.end ?? Date.now()) - dxPx / W * controls.current.windowMin * 60000;
-      if (next >= Date.now() - 500) { if (navOn()) goLive(); return; }
-      if (!navOn()) setLive(false);
-      // Back in time as far as a part of the picture still has data: before the recording began there is nothing to show.
-      const now = Date.now(), first = Math.min(nav.current.end ?? now, earliestEnd(oldestMs(), controls.current.windowMin * 60000, now));
-      nav.current.end = Math.max(first, Math.min(now, next)); dirty = true; schedule();
+    const longest = () => recordedOn() ? farthestWindow(Date.now(), symbol, ZOOM_MAX_RECORDED) : ZOOM_MAX_RECORDED;
+    /** The time axis as it stands: minutes across the whole plot, and where the present is (past the right edge: back in time). */
+    const timeView = (): TimeView => {
+      const { W, least } = layout, m = controls.current.windowMin;
+      if (nav.current.end !== null) return { span: m, now: W + (Date.now() - nav.current.end) / (m * 60000) * W };
+      const now = nowAt && m === wheelWindow ? nowAt * W : least;
+      return { span: m * W / now, now };
+    };
+    /** Shows that time axis: live while the present is in the picture, back in time once it has left it on the right. */
+    const showTime = (v: TimeView) => {
+      const { W } = layout, now = Date.now(), replaying = replayRef.current.on;
+      if (v.now <= W && !replaying) {
+        if (navOn()) { nav.current.end = null; nav.current.pendingCenter = false; navKey = ''; }
+        nowAt = v.now / W; setLive(true);
+      } else {
+        // Back as far as a part of the picture still has data: before the recording began there is nothing to show.
+        const first = Math.min(nav.current.end ?? now, earliestEnd(oldestMs(), v.span * 60000, now));
+        nowAt = 0; nav.current.end = Math.max(first, Math.min(replaying ? now - 1000 : now, now - (v.now - W) / W * v.span * 60000)); setLive(false);
+      }
+      const m = v.span * (nav.current.end === null ? nowAt : 1);
+      if (m !== controls.current.windowMin) zoomedAt = now;
+      controls.current.windowMin = wheelWindow = m; setWindowMin(m);
+      // The price range fits itself to what comes into the picture, also to history that is still being read.
+      fitUntil = now + 1200; fitMost = now + 15000; dirty = true; schedule();
+    };
+    // Positive dx (drag right) moves into the past; dragging back brings the present in from the right, and the picture is live again.
+    const panTime = (dxPx: number) => { if (dxPx && layout.W) showTime(panView(timeView(), dxPx, layout.W)); };
+    /** Time zoom around the moment at `x`, live and back in time, by the candle chart's own rule. A replay keeps its end. */
+    const zoomTime = (from: TimeView, share: number, x: number) => {
+      const { W, least } = layout, span = Math.max(ZOOM_MIN, Math.min(longest() * W / least, from.span * share));
+      if (span !== timeView().span) showTime(zoomView(from, span, replayRef.current.on ? W : Math.max(0, Math.min(W, x)), W));
     };
 
     /** From here on the range is the trader's own; it follows the price only if the price was left in sight. */
     const setByHand = () => { hand = { follow: !Number.isFinite(shownNow) || holdsPrice(view.current, shownNow) }; };
     // Price zoom limits: a few rows up close, ten percent of the price far out.
     const clampBand = (band: number) => Math.min((priceNow() ?? view.current.center) * .1, Math.max(buffer.bucket * 12, band));
-    const longest = () => recordedOn() ? farthestWindow(Date.now(), symbol, ZOOM_MAX_RECORDED) : ZOOM_MAX;
-    /** Time zoom: live, the picture stays at "now"; back in time the moment under the pointer stays where it is. */
-    const zoomTime = (next: number, at: number) => {
-      const c = controls.current, was = c.windowMin;
-      if (next === was) return;
-      zoomedAt = Date.now();
-      c.windowMin = wheelWindow = next; setWindowMin(next);
-      if (nav.current.end !== null && !replayRef.current.on) {
-        const now = Date.now(), end = zoomedEnd(nav.current.end, was * 60000, next * 60000, at);
-        if (end >= now - 500) goLive(); else nav.current.end = Math.max(end, earliestEnd(oldestMs(), next * 60000, now));
-      }
-      dirty = true; schedule();
-    };
-    /** A wheel turn over the plot zooms time around the moment under the pointer, live and back in time, as on the candle chart. */
-    const wheelTime = (next: number, x: number) => {
-      const c = controls.current, was = c.windowMin, { W, HW, least } = layout, now = Date.now(), end = nav.current.end;
-      if (next === was || !HW) return;
-      zoomedAt = Date.now();
-      if (replayRef.current.on) { zoomTime(next, x / HW); return; }
-      let shown: { windowMin: number; now: number; behind: number };
-      if (end === null) shown = liveZoom(was, next / was, x, HW, least, W);
-      else {
-        const to = zoomedEnd(end, was * 60000, next * 60000, x / W);
-        if (to < now - 500) { zoomTime(next, x / W); return; }
-        // Zoomed out up to the present: it comes in from the right, and the picture is live again.
-        const at = Math.max(least, W - (to - now) / (next * 60000) * W);
-        goLive(); shown = { windowMin: next * at / W, now: at, behind: 0 };
-      }
-      const windowMin = clampWindow(shown.windowMin, longest());
-      nowAt = shown.now / W; c.windowMin = wheelWindow = windowMin; setWindowMin(windowMin);
-      if (shown.behind > 500) { nowAt = 0; nav.current.end = Math.max(now - shown.behind, earliestEnd(oldestMs(), windowMin * 60000, now)); setLive(false); }
-      dirty = true; schedule();
-    };
     /** Price zoom from a range to a new height; the price at `at` (0 top, 1 bottom) stays where it is. */
     const zoomPrice = (from: PriceView, to: number, at: number) => {
       const band = clampBand(to), anchor = from.center + from.band * (.5 - at);
       view.current = { center: anchor - (anchor - from.center) * band / from.band, band }; setByHand();
       dirty = true; schedule();
     };
-    /** A wheel turn over the plot: time and price by the same share, both held under the pointer. At either end of the time
-     *  zoom neither moves. The same turns back lead to the same picture, also when the far range was cut to what was seen. */
-    const wheelPlot = (dy: number, x: number, y: number) => {
-      const per = () => controls.current.windowMin / (nav.current.end === null ? (nowAt && controls.current.windowMin === wheelWindow ? nowAt * layout.W : layout.HW) : layout.W);
-      if (!layout.HW) return;
-      const before = per(); wheelTime(wheelZoom(controls.current.windowMin, dy, longest()), x);
-      const share = per() / before, now = view.current;
-      if (!(Math.abs(share - 1) > 1e-6) || !(now.band > 0) || !Number.isFinite(now.center)) return;
-      const wanted = (wheelBand && wheelBand.shown === now.band ? wheelBand.wanted : now.band) * share;
-      const kept = nav.current.end === null && (!hand || hand.follow) && Number.isFinite(shownNow);
-      zoomPrice(now, share > 1 && wheelBand && wheelBand.wanted > wheelBand.shown ? now.band : wanted, y);
-      // Live, the price stays in sight however far the pointer is from it; back in time the pointer alone decides.
-      if (kept) { view.current = keepPrice(view.current, shownNow); hand = { follow: true }; }
-      wheelBand = { wanted, shown: view.current.band };
-    };
-    // Wheel: over the plot it zooms time and price together, on the price axis (or as a pinch) price; Shift or a sideways swipe moves time.
+    // Wheel, as on the candle chart: over the plot it zooms time around the pointer and the price range fits itself; on the price
+    // axis (or as a pinch) it zooms price; Shift or a sideways swipe moves time.
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const rect = canvas.getBoundingClientRect();
@@ -965,7 +939,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       const act = wheelAct(sx, sy, e.shiftKey, e.ctrlKey, e.clientX - rect.left <= (layout.W || rect.width - AXIS_W));
       if (act === 'move') panTime(-(sx || sy));
       const H = layout.H || rect.height - AXIS_H;
-      if (act === 'zoom') wheelPlot(e.deltaMode === 1 ? sy * 2 : sy, e.clientX - rect.left, Math.max(0, Math.min(1, (e.clientY - rect.top) / H)));
+      if (act === 'zoom' && layout.W) zoomTime(timeView(), wheelShare(e.deltaMode === 1 ? sy * 2 : sy), e.clientX - rect.left);
       if (act !== 'price') return;
       zoomPrice(view.current, view.current.band * Math.exp(sy * 0.0015), (e.clientY - rect.top) / H);
     };
@@ -976,7 +950,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     const touches = new Map<number, { x: number; y: number }>();
     const fingers = () => { const [a, b] = [...touches.values()]; return { dx: Math.abs(a!.x - b!.x), dy: Math.abs(a!.y - b!.y), x: (a!.x + b!.x) / 2, y: (a!.y + b!.y) / 2 }; };
     /** What two fingers started from, and where between them the zoom is held. */
-    const startPinch = (from?: Pinch) => { const f = fingers(), rect = canvas.getBoundingClientRect(); pinch = { from: from ?? pinchStart(f.dx, f.dy), windowMin: controls.current.windowMin, view: { ...view.current }, x: (f.x - rect.left) / (layout.HW || rect.width), y: (f.y - rect.top) / (layout.H || rect.height) }; };
+    const startPinch = (from?: Pinch) => { const f = fingers(), rect = canvas.getBoundingClientRect(); pinch = { from: from ?? pinchStart(f.dx, f.dy), time: timeView(), view: { ...view.current }, x: f.x - rect.left, y: (f.y - rect.top) / (layout.H || rect.height) }; };
     const onAxis = (e: { clientX: number; clientY: number }) => { const rect = canvas.getBoundingClientRect(), x = e.clientX - rect.left, W = layout.W || rect.width - AXIS_W; return x > W && x <= W + AXIS_W && e.clientY - rect.top <= (layout.H || rect.height - AXIS_H); };
     const onDown = (e: PointerEvent) => {
       if (e.button) return;
@@ -994,7 +968,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
           const f = fingers(), z = pinchZoom(pinch.from, f.dx, f.dy);
           if (z.from !== pinch.from) startPinch(z.from);
           else {
-            if (z.from.time) zoomTime(clampWindow(pinch.windowMin * z.time, longest()), pinch.x);
+            if (z.from.time) zoomTime(pinch.time, z.time, pinch.x);
             if (z.from.price) zoomPrice(pinch.view, pinch.view.band * z.price, pinch.y);
           }
           return;
@@ -1026,7 +1000,13 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       showTip(e.clientX, e.clientY);
     };
     // A double click on the price axis gives the range back to the automatic fit.
-    const onDouble = (e: MouseEvent) => { if (onAxis(e)) centerRef.current?.(); };
+    // One on the time axis brings back the usual hour with the present in its usual place, as on the candle chart.
+    const onDouble = (e: MouseEvent) => {
+      if (onAxis(e)) { centerRef.current?.(); return; }
+      const rect = canvas.getBoundingClientRect();
+      if (replayRef.current.on || e.clientX - rect.left > layout.W || e.clientY - rect.top <= layout.H + layout.panelsH) return;
+      controls.current.windowMin = HEATMAP_VIEW_DEFAULT.windowMin; setWindowMin(HEATMAP_VIEW_DEFAULT.windowMin); goLive(); fitUntil = Date.now() + 1200;
+    };
     // Hover (or tap) tooltip: price, date/time and resting size at that cell.
     const showTip = (clientX: number, clientY: number) => {
       const rect = canvas.getBoundingClientRect();
@@ -1111,7 +1091,8 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
 
   const center = () => centerRef.current?.();
   const control = 'text-t-muted hover:bg-t-border/50 hover:text-t-text';
-  useEffect(() => { if (!recordedPair && windowMin > 60) setWindowMin(60); else if (windowMin > 240) { const most = farthestWindow(Date.now(), symbol, 240); if (windowMin > most) setWindowMin(most); } }, [symbol, windowMin, recordedPair]);
+  // Another pair starts with no more time than it has: the live hour, or what was recorded of it.
+  useEffect(() => { setWindowMin(w => Math.min(w, recordedPair ? farthestWindow(Date.now(), symbol, 240) : 60)); }, [symbol, recordedPair]);
   const retentionText = recordedAvail ? (retention ? retentionLine(retention) : 'History kept: loading…') : recState === 'waiting' ? 'History kept: connecting…' : 'History kept: 60 minutes (this browser)';
   // Recorded history that is not there says why, on phones too; the live picture goes on either way.
   const recNotice = toolDemoEnabled() ? null : recState === 'signin' ? 'Recorded history: please sign in again to see it. Live data goes on.' : recState === 'failing' ? 'Recorded history is not answering, trying again. Live data goes on.' : null;

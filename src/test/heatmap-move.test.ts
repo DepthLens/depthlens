@@ -1,6 +1,6 @@
 // Moving the heatmap by hand: dragging the price axis, going back in time, and marking time nothing was recorded for.
 import { describe, expect, it } from 'vitest';
-import { axisDragScale, earliestEnd, followPriceView, holdsPrice, joinColumns, showsMarket, wheelAct, wheelZoom, windowLabel, zoomedEnd, ZOOM_MAX, ZOOM_MAX_RECORDED, ZOOM_MIN } from '@/lib/heatmap-grid';
+import { axisDragScale, earliestEnd, followPriceView, holdsPrice, joinColumns, showsMarket, wheelAct, wheelShare, windowLabel } from '@/lib/heatmap-grid';
 import { heldCandleSeconds } from '@/lib/heatmap-candles';
 import { bookGaps } from '@/lib/heatmap-view';
 import { buildNavColumns } from '@/lib/heatmap-recorded';
@@ -31,19 +31,11 @@ describe('dragging the price axis', () => {
 describe('the mouse wheel', () => {
   it('zooms time over the plot, a little per notch, and a notch back undoes it', () => {
     expect(wheelAct(0, 100, false, false, true)).toBe('zoom');
-    const out = wheelZoom(30, 100, ZOOM_MAX); expect(out).toBeGreaterThan(32); expect(out).toBeLessThan(34); expect(wheelZoom(out, -100, ZOOM_MAX)).toBeCloseTo(30);
+    const out = 30 * wheelShare(100); expect(out).toBeGreaterThan(32); expect(out).toBeLessThan(34); expect(out * wheelShare(-100)).toBeCloseTo(30);
   });
   it('follows small touchpad steps, and one wild turn is no more than a notch', () => {
-    let w = 30; for (let i = 0; i < 25; i++) w = wheelZoom(w, 4, ZOOM_MAX);
-    expect(w).toBeCloseTo(wheelZoom(30, 100, ZOOM_MAX)); expect(wheelZoom(30, 5000, ZOOM_MAX)).toBe(wheelZoom(30, 100, ZOOM_MAX));
-  });
-  it('stops at the closest look and at what there is to show', () => {
-    let near = 60, far = 5; for (let i = 0; i < 80; i++) { near = wheelZoom(near, -100, ZOOM_MAX); far = wheelZoom(far, 100, ZOOM_MAX_RECORDED); }
-    expect(near).toBe(ZOOM_MIN); expect(far).toBe(240); expect(wheelZoom(60, 100, ZOOM_MAX)).toBe(60);
-  });
-  it('back in time keeps the moment under the pointer', () => {
-    const end = 10_000_000, from = 1_800_000, to = 3_600_000, at = .25, moment = end - (1 - at) * from, next = zoomedEnd(end, from, to, at);
-    expect(next - (1 - at) * to).toBeCloseTo(moment); expect(zoomedEnd(end, from, to, 1)).toBe(end);
+    let w = 30; for (let i = 0; i < 25; i++) w *= wheelShare(4);
+    expect(w).toBeCloseTo(30 * wheelShare(100)); expect(wheelShare(5000)).toBe(wheelShare(100));
   });
   it('names any length of time', () => {
     expect([5, 23.4, 60, 90.2, 119.8, 240].map(windowLabel)).toEqual(['5m', '23m', '60m', '1h 30m', '2h', '4h']);

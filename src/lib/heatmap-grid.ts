@@ -163,23 +163,25 @@ export function steadyPriceView(current: PriceView, wanted: PriceView, extent: {
 export const wheelAct = (sx: number, sy: number, shift: boolean, ctrl: boolean, overPlot: boolean): 'move' | 'price' | 'zoom' =>
   shift || Math.abs(sx) > Math.abs(sy) ? 'move' : ctrl || !overPlot ? 'price' : 'zoom';
 
-export const ZOOM_MIN = 2, ZOOM_MAX = 60, ZOOM_MAX_RECORDED = 240; // minutes on screen: the closest look, the live hour, and with recorded history
-/** How far from the prices on screen a far picture still looks, as a share of the price: about where a saved book ends. */
-export const FAR_REACH = .005;
-/** The price range of a picture zoomed far out: never taller than the prices on screen with the book's reach on both sides,
- *  because beyond it nothing was ever seen and empty space would read as "no orders". The prices stay inside it. */
-export function farPriceView(view: PriceView, wanted: number, extent: { lo: number; hi: number }, reach: number, most: number): PriceView {
-  const cap = Math.max(most, extent.hi - extent.lo + reach * 2);
-  if (!(wanted > cap)) return view;
-  const pad = Math.max(0, (cap - (extent.hi - extent.lo)) / 2 * .9), mid = (extent.lo + extent.hi) / 2;
-  return { center: Math.max(mid - pad, Math.min(mid + pad, view.center)), band: cap };
+export const ZOOM_MIN = 2, ZOOM_MAX_RECORDED = 240; // minutes on screen: the closest look, and how far out every pair goes (with recorded history all of it)
+/** How much of the time on screen is left after a wheel turn: about a tenth per notch as on the candle chart, less for the small
+ *  steps of a touchpad. The same turns back lead to the same picture. */
+export const wheelShare = (dy: number): number => Math.exp(Math.max(-1, Math.min(1, dy / 100)) * .1);
+
+/** The time axis by the candle chart's own rule. `span`: minutes across the whole plot; `now`: where the present stands, px from
+ *  the left. To the right of it is room, and past the right edge of the plot the picture is back in time. */
+export type TimeView = { span: number; now: number };
+/** The present never leaves the plot on the left: this share of it always shows what has been. */
+export const PAST_LEAST = .1;
+const seen = (now: number, width: number) => Math.max(width * PAST_LEAST, now);
+/** Another span with the moment at `x` staying under the pointer. The wide room right of the present holds no moments, so there the
+ *  present itself stays put: zooming in from it must not push the picture away. */
+export function zoomView(v: TimeView, span: number, x: number, width: number): TimeView {
+  const at = Math.min(x, v.now);
+  return { span, now: seen(at + (v.now - at) * v.span / span, width) };
 }
-/** Minutes on screen after a wheel turn: about a tenth per notch as on the candle chart, less for the small steps of a touchpad. */
-export function wheelZoom(windowMin: number, dy: number, max: number): number {
-  return clampWindow(windowMin * Math.exp(Math.max(-1, Math.min(1, dy / 100)) * .1), max);
-}
-/** Minutes on screen, kept between the closest look and the longest window. */
-export const clampWindow = (windowMin: number, max: number): number => Math.max(ZOOM_MIN, Math.min(max, windowMin));
+/** Moved by `dx` px: to the right into the past, to the left until only a little of it is left. */
+export const panView = (v: TimeView, dx: number, width: number): TimeView => ({ span: v.span, now: seen(v.now + dx, width) });
 
 /** Two fingers on the plot: `dx` and `dy` are how far apart they are. Each direction zooms its own axis, sideways time and
  *  up/down price, and a slanted pair both. A direction the fingers hardly reach is left alone, because a few px of
@@ -194,16 +196,6 @@ export function pinchZoom(from: Pinch, dx: number, dy: number): { from: Pinch; t
   const time = from.time || pinched(dx, dy), price = from.price || pinched(dy, dx);
   if (time !== from.time || price !== from.price) return { from: { dx, dy, time, price }, time: 1, price: 1 };
   return { from, time: time ? from.dx / Math.max(PINCH_LEAST, dx) : 1, price: price ? from.dy / Math.max(PINCH_LEAST, dy) : 1 };
-}
-/** Where a paused picture ends after a zoom, so the moment under the pointer (0 left, 1 right) stays under it. */
-export const zoomedEnd = (end: number, fromMs: number, toMs: number, at: number): number => end + (1 - Math.max(0, Math.min(1, at))) * (toMs - fromMs);
-/** A wheel zoom of the picture that ends live, as on the candle chart: the moment under the pointer stays under it. `now` is
- *  where the present stands (px from the left), `least` where it stands with all of its room to the right, `width` the whole
- *  plot. Zooming in on the past moves the present to the right until it leaves the picture, which is then back in time and
- *  ends `behind` ms ago; zooming out brings it back. To the right of the present there is nothing to hold, so it stays put. */
-export function liveZoom(windowMin: number, factor: number, x: number, now: number, least: number, width: number): { windowMin: number; now: number; behind: number } {
-  const perPx = windowMin / now * factor, at = Math.max(0, Math.min(now, x)), to = Math.max(least, at + (now - at) / factor);
-  return to > width ? { windowMin: perPx * width, now: least, behind: (to - width) * perPx * 60000 } : { windowMin: perPx * to, now: to, behind: 0 };
 }
 export function windowLabel(windowMin: number): string {
   const m = Math.round(windowMin), h = Math.floor(m / 60);
@@ -220,8 +212,6 @@ export function axisDragScale(from: number, to: number, height: number): number 
 export const holdsPrice = (view: PriceView, price: number) => Math.abs(price - view.center) <= view.band * .46;
 /** A range set by hand keeps its height; it only moves on when the price leaves it. */
 export const followPriceView = (current: PriceView, price: number): PriceView => holdsPrice(current, price) ? current : { center: price, band: current.band };
-/** The range moved just so far that the price is inside it, well off the edge. */
-export const keepPrice = (view: PriceView, price: number): PriceView => ({ center: Math.max(price - view.band * .3, Math.min(price + view.band * .3, view.center)), band: view.band });
 /** True while any price on screen, or a book reaching `reach` to both sides of it, can be seen in the range. */
 export const showsMarket = (view: PriceView, extent: { lo: number; hi: number }, reach: number) =>
   view.center + view.band / 2 > extent.lo - reach && view.center - view.band / 2 < extent.hi + reach;

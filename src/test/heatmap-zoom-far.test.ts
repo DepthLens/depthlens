@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { FARTHEST_MIN, buildNavColumns, farthestWindow, fillGaps, heldColumns, recordedEvery, setRecordedOldest, snapshotToColumn, sparseBooks } from '@/lib/heatmap-recorded';
 import { ROWS, heatColor, type Column } from '@/lib/heatmap-data';
-import { farPriceView, keepPrice, windowLabel } from '@/lib/heatmap-grid';
+import { windowLabel } from '@/lib/heatmap-grid';
 import { heatPos, heldPos, priceScale, recordedLift } from '@/lib/heatmap-pro';
 
 const B = .1, NOW = 1_790_000_000_000, MID = 3558;
@@ -59,19 +59,9 @@ describe('zooming out past four hours', () => {
     setRecordedOldest(NOW - 60000, 'XAUUSDT'); expect(farthestWindow(NOW, 'XAUUSDT', 240)).toBe(240);
     setRecordedOldest(NOW - 90 * 86400000, 'XAUUSDT'); expect(farthestWindow(NOW, 'XAUUSDT', 240)).toBe(FARTHEST_MIN);
   });
-  it('the price range stops where nothing was ever seen, with the prices inside', () => {
-    const extent = { lo: 3550, hi: 3575 }, v = farPriceView({ center: 3700, band: 400 }, 400, extent, 18, 20);
-    expect(v.band).toBe(61); expect(v.center - v.band / 2).toBeLessThanOrEqual(3550); expect(v.center + v.band / 2).toBeGreaterThanOrEqual(3575);
-    const near = { center: 3560, band: 12 }; expect(farPriceView(near, 12, extent, 18, 20)).toBe(near);
-  });
   it('names long windows in days', () => { expect([240, 1440, 1560].map(windowLabel)).toEqual(['4h', '1d', '1d 2h']); });
   it('a coarse column stands in for the finer ones until they are read, its trades counted once', () => {
     const c = { ...saved(NOW), trades: new Map([[1, { buy: 1, sell: 0 }]]) } as Column, out = heldColumns([c], 60000, 15000, NOW, NOW + 600000);
     expect(out.map(x => x.time - NOW)).toEqual([0, 15000, 30000, 45000]); expect(out.map(x => x.trades.size)).toEqual([1, 0, 0, 0]);
   });
-});
-
-it('zooming in keeps the live price in sight', () => {
-  expect(keepPrice({ center: 3570, band: 10 }, 3558)).toEqual({ center: 3561, band: 10 });
-  expect(keepPrice({ center: 3559, band: 10 }, 3558).center).toBe(3559);
 });

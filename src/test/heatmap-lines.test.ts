@@ -2,7 +2,7 @@
 // neither drawn nor called pulled. And the wheel, which zooms around the pointer like the candle chart.
 import { describe, expect, it } from 'vitest';
 import { ROWS, type Column } from '@/lib/heatmap-data';
-import { joinColumns, liveZoom, wheelZoom, zoomedEnd } from '@/lib/heatmap-grid';
+import { PAST_LEAST, joinColumns, panView, wheelShare, zoomView, type TimeView } from '@/lib/heatmap-grid';
 import { joinSnapshot } from '@/lib/heatmap-exchange';
 import { MarkerEngine } from '@/lib/heatmap-markers';
 import { SCALE_EARLY_MS, SCALE_EVERY_MS, bookScale, scaleDue } from '@/lib/heatmap-pro';
@@ -120,21 +120,34 @@ describe('colours back in time', () => {
   });
 });
 
-describe('the wheel on the live picture', () => {
-  const W = 1016, LEAST = 772;
-  const under = (min: number, now: number, x: number) => (now - x) * min / now; // minutes ago at x
-  it('the moment under the pointer stays under it while "now" moves right', () => {
-    let v = { windowMin: 240, now: LEAST, behind: 0 }; const t = under(240, LEAST, 400);
-    for (let i = 0; i < 4; i++) { const n = wheelZoom(v.windowMin, -100, 240); const before = v.windowMin / v.now; v = liveZoom(v.windowMin, n / v.windowMin, 400, v.now, LEAST, W); expect(v.behind).toBe(0); expect(under(v.windowMin, v.now, 400)).toBeCloseTo(t); expect(v.windowMin / v.now / before).toBeCloseTo(Math.exp(-.1)); }
-    expect(v.now).toBeGreaterThan(LEAST);
+describe('the time axis moves by the candle chart\'s own rule', () => {
+  const W = 1016, START: TimeView = { span: 80, now: 772 };
+  /** Minutes before the present at `x`. */
+  const ago = (v: TimeView, x: number) => (v.now - x) * v.span / W;
+  const turn = (v: TimeView, dy: number, x: number, n = 1) => { for (let i = 0; i < n; i++) v = zoomView(v, v.span * wheelShare(dy), x, W); return v; };
+  /** lightweight-charts, TimeScale.zoom: the bar spacing grows by its share, then the right offset puts the bar under the pointer back. */
+  const chart = (v: TimeView, share: number, x: number): TimeView => {
+    const spacing = W / v.span, offset = (W - v.now) / spacing, index = (at: number, sp: number, off: number) => off - (W - at) / sp;
+    const next = spacing / share, right = offset + index(x, spacing, offset) - index(x, next, offset);
+    return { span: W / next, now: W - right * next };
+  };
+  it('one notch is about a tenth, and the moment under the pointer stays there, in and out, live and back in time', () => {
+    for (const from of [START, { span: 80, now: 1900 }]) for (const x of [0, 300, 700]) for (const dy of [-100, 100]) {
+      let v = from, c = from;
+      for (let i = 0; i < 8; i++) { c = chart(c, wheelShare(dy), x); v = turn(v, dy, x); expect(v.now).toBeCloseTo(Math.max(W * PAST_LEAST, c.now), 6); expect(v.span).toBeCloseTo(c.span, 6); if (v.now > W * PAST_LEAST + 1) expect(ago(v, x)).toBeCloseTo(ago(from, x), 6); else break; }
+      expect(v.span / from.span).toBeCloseTo(Math.exp(dy / 100 * .1 * Math.round(Math.log(v.span / from.span) / (dy / 100 * .1))), 6);
+    }
   });
-  it('goes back in time once "now" has left the picture, with the same moment under the pointer', () => {
-    const v = liveZoom(200, .5, 400, 900, LEAST, W); expect(v.behind).toBeGreaterThan(0);
-    expect(v.behind / 60000 + (W - 400) * v.windowMin / W).toBeCloseTo(under(200, 900, 400));
-    expect(zoomedEnd(-v.behind, v.windowMin * 60000, 200 * 1016 / 900 * 60000, 400 / W)).toBeGreaterThan(0); // out again: the present is back
+  it('the same turns back lead to the same picture, and it goes further out than where it began', () => {
+    for (const x of [300, 700, 900]) for (const dy of [-100, 100]) { const v = turn(turn(START, dy, x, 7), -dy, x, 7); expect(v.span).toBeCloseTo(80); expect(v.now).toBeCloseTo(772); }
+    expect(turn(START, 100, 700, 15).span).toBeGreaterThan(80 * 4);
   });
-  it('right of "now", and zooming out from the usual place, the picture stays at "now"', () => {
-    expect(liveZoom(60, .9, 900, LEAST, LEAST, W)).toMatchObject({ now: LEAST, behind: 0, windowMin: 54 });
-    const out = liveZoom(60, 1.1, 300, LEAST, LEAST, W); expect(out.now).toBe(LEAST); expect(out.windowMin).toBeCloseTo(66);
+  it('zooming in on the past takes the present out of the picture on the right, zooming out brings it back', () => {
+    const near = turn(START, -100, 300, 10); expect(near.now).toBeGreaterThan(W); expect(turn(near, 100, 300, 10).now).toBeCloseTo(772);
+  });
+  it('in the room right of the present the picture is not pushed away', () => { expect(turn(START, -100, 950, 20).now).toBe(772); });
+  it('a drag moves the present with the pointer, through the right edge and back without a jump', () => {
+    const a = panView(START, 200, W), b = panView(a, 200, W); expect(a.now).toBe(972); expect(b.now).toBe(1172); expect(panView(b, -400, W)).toEqual(START);
+    expect(panView(START, -5000, W).now).toBeCloseTo(W * PAST_LEAST);
   });
 });
