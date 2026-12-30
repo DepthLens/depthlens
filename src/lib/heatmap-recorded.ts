@@ -3,10 +3,11 @@
 import { ROWS, type Column, type HeatTrade } from './heatmap-data';
 
 // Volumes are coin quantities; fifth entry is the exchange second offset within the 5s interval.
-export type RecordedSnapshot = { ts: string; source: string; mid: number; step: number; base: number; bids: number[]; asks: number[]; trade_levels?: [number, number, number, number, number][]; high?: number | null; low?: number | null; close?: number | null; price_points?: [number, number][] };
+export type RecordedSnapshot = { ts: string; source: string; mid: number; step: number; base: number; bids: number[]; asks: number[]; trade_levels?: [number, number, number, number, number][]; high?: number | null; low?: number | null; close?: number | null; price_points?: [number, number][]; /** Set when two exchanges are joined: the prices each one's book was saved for. */ cover?: Cover };
 import { recorderRead, recorderSession } from './recorder-api';
 import { joinRecorded } from './heatmap-exchange';
 import type { TradeSource } from './live-price';
+import { coverOf, type Cover } from './heatmap-saved';
 /** Binance keeps its old cache names and request; another exchange has its own. */
 const named = (symbol: string, exchange: TradeSource) => exchange === 'binance' ? symbol : `${symbol}~${exchange}`;
 async function readRows(symbol: string, exchange: TradeSource, params: Record<string, string | number>): Promise<RecordedSnapshot[]> {
@@ -57,7 +58,7 @@ export function snapshotToColumn(s: RecordedSnapshot, bucket: number, second?: n
   // With two exchanges' trades in one column, the highest and lowest price come from the price's own exchange.
   const mixed = s.source === 'both';
   if (mixed && second === undefined && s.high && s.low && Number.isFinite(price)) path = [path[0] ?? price, s.low, s.high, price];
-  return { time: Date.parse(s.ts) + (second ?? 0) * 1000, origin, data, trades, price, gap: false, recorded: true, ...(wide > 1.001 ? { rowStep: s.step } : {}), ...(mixed ? { mixed } : {}), ...(n === 0 ? { priceOnly: true } : {}), ...(second === undefined && path.length ? { pricePath: path } : {}) };
+  return { time: Date.parse(s.ts) + (second ?? 0) * 1000, origin, data, trades, price, gap: false, recorded: true, ...(wide > 1.001 ? { rowStep: s.step } : {}), ...(n > 0 ? { cover: s.cover ?? [coverOf(s)] } : {}), ...(mixed ? { mixed } : {}), ...(n === 0 ? { priceOnly: true } : {}), ...(second === undefined && path.length ? { pricePath: path } : {}) };
 }
 
 export function snapshotsToColumns(rows: readonly RecordedSnapshot[], bucket: number, every = 5, expandSeconds = true): Column[] {

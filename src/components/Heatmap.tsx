@@ -15,6 +15,7 @@ import { ReplayBar, TimeSales, type ReplayState } from '@/components/HeatmapPro'
 import { heatmapUi } from '@/lib/heatmap-ui';
 import { HEATMAP_VIEW_DEFAULT } from '@/lib/edit-panel';
 import { RestFilter } from '@/lib/heatmap-rest';
+import { SteadyRows, savedDepth } from '@/lib/heatmap-saved';
 import { DEFAULT_WALLS, HEATMAP_WALLS_KEY, WALL_STATUS_LABEL, eatenText, wallEaten, detectWalls, restoreWallSettings, wallAge, wallAlpha, wallThreshold, wallWidth, type Wall, type WallSettings } from '@/lib/heatmap-walls';
 import { HEATMAP_UNIT_KEY, restoreHeatmapUnit, type HeatmapUnit } from '@/lib/terminal-state';
 import { MAX_DEPTH_SPAN_RATIO, bookDepthSpan, calibrateHeatmap, dropInsaneCalibration, getHeatmapEntry, persistHeatmaps, refineHeatmapRows, type HeatSource } from '@/lib/heatmap-store';
@@ -23,7 +24,7 @@ import { holdTradeSources, type HeldTrade, type TradeSource } from '@/lib/live-p
 import { ALONE_AFTER_MS, JOINED_EXCHANGES, joinsExchanges } from '@/lib/heatmap-exchange';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
 import { niceStep, depthRowSize } from '@/lib/tool-layout';
-import { SlotGrid, axisDragScale, earliestEnd, fitPriceView, followPriceView, holdsPrice, priceExtent, rowGrouping, showsMarket, slotSeconds, steadyPriceView, clampWindow, loadSpan, pinchStart, pinchZoom, wheelAct, wheelZoom, windowLabel, zoomedEnd, ZOOM_MAX, ZOOM_MAX_RECORDED, type Pinch, type PriceView } from '@/lib/heatmap-grid';
+import { SlotGrid, axisDragScale, earliestEnd, fitPriceView, followPriceView, holdsPrice, priceExtent, rowGrouping, showsMarket, slotSeconds, steadyPriceView, clampWindow, loadSpan, pinchStart, pinchZoom, liveZoom, wheelAct, wheelZoom, windowLabel, zoomedEnd, ZOOM_MAX, ZOOM_MAX_RECORDED, type Pinch, type PriceView } from '@/lib/heatmap-grid';
 import { HEAT_LOOK, clockStep, drawCandle, drawNoData, drawSphere } from '@/lib/heatmap-paint';
 import { toolDemoEnabled, demoHeatmap } from '@/lib/tool-demo';
 import { OFF_SLOTS, RecordedDecodeCache, bookGaps, capBubbles, paintSlots, windowSlotCount } from '@/lib/heatmap-view';
@@ -175,7 +176,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     let lastDraw: { cols: readonly Column[]; colW: number; x0: number; top: number; rows: number; g: number } = { cols: [], colW: 1, x0: 0, top: 0, rows: 0, g: 1 }, moreWork = false;
     let pinch: { from: Pinch; windowMin: number; view: PriceView; x: number; y: number } | null = null; // two fingers on the chart
     let dragging = false, shownNow = NaN; // the last price of the time on screen
-    const layout = { W: 0, HW: 0, H: 0, panelsH: 0, ladderW: 0 };
+    const layout = { W: 0, HW: 0, least: 0, H: 0, panelsH: 0, ladderW: 0 };
     const markerEngine = new MarkerEngine(); let markerKey = '', markerAt = 0;
     let markerHits: { x: number; y: number; m: Marker }[] = [];
     let flows: ColumnFlow[] = [], flowAt = new Map<number, ColumnFlow>(), flowsAt = 0, flowsKey = '', profile: ReturnType<typeof sessionProfile> = { bins: new Map(), buys: new Map(), poc: null, from: null }, profileAt = 0;
@@ -187,16 +188,19 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     let stopped = false, hidden = document.hidden, frame = 0, dirty = true;
     let bubbleHits: { x: number; y: number; radius: number; price: number; time: number; trade: HeatTrade }[] = [];
     // Wall lines are re-detected at most once per second (or on a settings change), never per frame.
+    const steady = new SteadyRows();
     const rest = new RestFilter(); let restCols: readonly Column[] = [], restKey = '';
-    let wallList: Wall[] = [], wallThr = 0, wallKey = '', wallAt = 0;
+    let wallList: Wall[] = [], wallThr = 0, wallKey = '', wallAt = 0, wallThrKey = '';
     view.current = { center: NaN, band: 0 };
     // Recorded history fills short gaps and extends long Binance BTCUSDT windows.
     let recRows: RecordedSnapshot[] = [], recFor = 0, recFirst = Infinity, loading = false, recCheckedAt = 0, requestedWindow = 0;
-    let shortCols: Column[] = [], shortKey = '', shown = false, long = false, lastRangeKey = '';
+    let shortCols: Column[] = [], shortKey = '', shown = false, long = false, lastRangeKey = '', rangeAt = 0;
     // logicalN slots of stepMsCur always span the whole window, so 30m on screen really is 30 minutes.
     let logicalN = 0, stepMsCur = 1000;
     // The window the wheel last zoomed to, and the candle time on screen: a wheel zoom keeps it, a window picked in Edit fits its own.
     let wheelWindow = 0, shownBarSec = 0;
+    // Where the present stands while a wheel zoom has moved it to the right of its usual place, as a share of the plot.
+    let nowAt = 0;
     const decodeCache = new RecordedDecodeCache(6000), DECODE_BUDGET = 400;
     // Recorded history is Binance BTCUSDT and loads whatever the live price source is.
     const recordedOn = () => !demo && recordedPair;
@@ -256,7 +260,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
         if (rows !== recRows) decodeCache.drop('short:');
         recRows = rows; recFor = w; shortKey = '';
         recFirst = rows.reduce((m, r) => { const t = Date.parse(r.ts); return Number.isFinite(t) ? Math.min(m, t) : m; }, Infinity);
-        if (!long) setRange(historyRange(rows)); setHistoryError(null); dirty = true; schedule();
+        if (!long && !navOn()) setRange(historyRange(rows)); setHistoryError(null); dirty = true; schedule();
       }).catch(error => {
         if (!stopped && !long) setHistoryError(error instanceof Error ? error.message : String(error));
       }).finally(() => { loading = false; });
@@ -275,16 +279,16 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
         long = !navOn();
         const cols = navColumns();
         const hasRecorded = cols.some(c => c.recorded); if (shown !== hasRecorded) { shown = hasRecorded; setRecordedShown(shown); }
-        if (long) {
-          // Settings "History" line describes the recorded part currently loaded for the view.
+        // The "History" line describes the recorded part of the time on screen, also back in time; a drag updates it now and then.
+        if (Date.now() - rangeAt >= 400) {
           let a = Infinity, b = -Infinity, n = 0;
           for (const c of cols) if (c.recorded) { a = Math.min(a, c.time); b = Math.max(b, c.time); n++; }
-          const rk = n ? `${a}:${b}:${n}` : '';
-          if (rk !== lastRangeKey) { lastRangeKey = rk; setRange(n ? { from: a, to: b, count: n } : null); }
+          const rk = n ? `${a}:${b}:${n}` : '-';
+          if (rk !== lastRangeKey) { lastRangeKey = rk; rangeAt = Date.now(); setRange(n ? { from: a, to: b, count: n } : null); }
         }
         return cols;
       }
-      long = false; lastRangeKey = '';
+      long = false; if (lastRangeKey) { lastRangeKey = ''; setRange(recFor ? historyRange(recRows) : null); }
       const build = windowSlotCount(w), liveCols = buffer.columns.slice(-(Math.min(w, 60) * 60 + 120));
       const liveOnly = () => { if (shown) { shown = false; setRecordedShown(false); } return liveCols; };
       if (!recordedOn()) return liveOnly();
@@ -394,8 +398,9 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       const W = cssW - AXIS_W - ladderW, H = cssH - AXIS_H - panelsH;
       if (layout.H !== H || layout.panelsH !== panelsH || layout.W !== W) setLayoutBox({ H, panelsH, right: cssW - W + 8 });
       // Live views leave room right of "now", where the book as it stands runs on; paused views use the whole width.
-      const aheadW = navOn() ? 0 : Math.round(W * (mobileRef.current ? BOOK_AHEAD_PHONE : BOOK_AHEAD)), HW = W - aheadW;
-      Object.assign(layout, { W, HW, H, panelsH, ladderW });
+      const least = W - Math.round(W * (mobileRef.current ? BOOK_AHEAD_PHONE : BOOK_AHEAD));
+      const HW = navOn() ? W : c0.windowMin === wheelWindow ? Math.max(least, Math.min(W, Math.round(W * nowAt))) : least, aheadW = W - HW;
+      Object.assign(layout, { W, HW, least, H, panelsH, ladderW });
       // Chart, price axis and side columns share the scale's own black, so they read as one ground.
       const cBg = HEAT_LOOK.ground, cText = HEAT_LOOK.text;
       const cMuted = HEAT_LOOK.text, cBorder = HEAT_LOOK.line;
@@ -438,10 +443,12 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       // Sample a bounded histogram every five seconds, never on animation frames; no range (and no colour) before the first book.
       // Neither the rows on screen nor how many are joined into one matter to it, so a price zoom changes no colour.
       const cutKey = `${c.pro.lowCut}:${c.pro.highCut}:${c.grouping}:${buffer.bucket}`, cuts = cutKey !== lastCutKey;
-      if (scaleDue(scale, Date.now()) || cuts) scale = priceScale(cuts && scale ? { ...scale, books: 0 } : scale, cols, c.grouping, c.pro.lowCut, c.pro.highCut, Date.now());
+      // Back in time the live picture's range stays, also while only a last piece of the live book is on screen.
+      const keep = navOn() && Boolean(scale?.live && scale.joined);
+      if ((!keep && scaleDue(scale, Date.now(), Boolean(scale && !scale.joined && cols.some(x => x.recorded)))) || cuts) scale = priceScale(cuts && scale ? { ...scale, books: 0, live: false } : scale, cols, c.grouping, c.pro.lowCut, c.pro.highCut, Date.now());
       lastCutKey = cutKey;
       const scaleLo = scale?.lo ?? 0, scaleHi = scale?.hi ?? 1;
-      const contrast = c.intensity, lift = scale?.lift ?? 1;
+      const contrast = c.intensity, lift = scale?.lift ?? 1, drawn = { lift, row: buffer.bucket * c.grouping };
       const key = `${Boolean(scale)}:${top}:${rows}:${g}:${scaleLo}:${scaleHi}:${contrast}:${lift}:${c.pro.soft}:${c.pro.lowCut}:${c.pro.highCut}:${c.pro.minRow}:${c.pro.restSec}:${stepMs}:${buffer.bucket}`;
       const rebuild = key !== cacheKey || off.height !== rows;
       if (off.height !== rows) off.height = rows;
@@ -451,7 +458,8 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       // Order filter (off by default): the picture keeps only what stayed on the book; everything else reads the full columns.
       const rk = `${c.pro.restSec}:${stepMs}:${N}:${firstTime}:${cols.at(-1)?.time ?? 0}:${buffer.bucket}:${navOn()}`;
       if (rk !== restKey || moreWork) { restKey = rk; restCols = rest.apply(cols, c.pro.restSec * 1000, stepMs); }
-      const shownCols = c.pro.restSec ? restCols : cols;
+      // A recorded order that only wavers in size is one even line; hover, walls and the ladder read what was saved.
+      const shownCols = steady.apply(c.pro.restSec ? restCols : cols, buffer.bucket);
       // Paint only visible columns that are new or changed since the slot was last painted, in batched blits.
       const todo: { slot: number; col: Column }[] = [];
       for (let ci = firstVis; ci < N; ci++) {
@@ -461,7 +469,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
         paintedTimes[slot] = col.time; paintedKind[slot] = kind; paintedData[slot] = data;
         todo.push({ slot, col });
       }
-      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, contrast, scale ? c.pro.minRow : Infinity, c.pro.soft, { lift, row: buffer.bucket * c.grouping }, c.grouping);
+      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, contrast, scale ? c.pro.minRow : Infinity, c.pro.soft, drawn, c.grouping);
       cacheKey = key;
       lastDraw = { cols, colW, x0, top, rows, g };
       ctx.imageSmoothingEnabled = false; offCtx.imageSmoothingEnabled = false;
@@ -490,37 +498,45 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
         while (a < b) { const m = (a + b + 1) >> 1; if ((cols[m]?.time ?? 0) <= t) a = m; else b = m - 1; }
         return x0 + (a + .5) * colW;
       };
-      const wallLabels: { y: number; text: string; color: string; alpha: number; peak: number }[] = [];
-      const ws = c.walls, nowT = navOn() ? (cols.at(-1)?.time ?? Date.now()) : Date.now();
+      const wallLabels: { y: number; text: string; color: string; alpha: number; peak: number; /** Back in time, a finished wall says how it ended where it ended. */ end?: { x: number; text: string } }[] = [];
+      const ws = navOn() ? { ...c.walls, fadeMs: Infinity } : c.walls, nowT = navOn() ? (cols.at(-1)?.time ?? Date.now()) : Date.now();
       const alertWalls = !demo && !navOn() && (c.alerts.newWall || c.alerts.wallPulled || c.alerts.nearWall);
       if (ws.on || alertWalls) {
         const midIdx = Math.floor((top - band / 2) / buffer.bucket), half = Math.min(600, Math.ceil(band / buffer.bucket));
-        const wk = `${JSON.stringify(ws)}:${buffer.bucket}:${navOn()}:${demo}`;
+        const wk = `${JSON.stringify(ws)}:${buffer.bucket}:${navOn()}:${demo}`, tk = `${ws.percentile}:${buffer.bucket}:${c.grouping}`;
         if (wk !== wallKey || Date.now() - wallAt >= 1000) {
-          const r = detectWalls(cols, buffer.bucket, midIdx - half, midIdx + half, ws, nowT);
-          wallList = r.walls; wallThr = r.threshold; wallKey = wk; wallAt = Date.now();
+          const r = detectWalls(cols, buffer.bucket, midIdx - half, midIdx + half, ws, nowT, { ...drawn, back: navOn(), threshold: tk === wallThrKey ? wallThr : 0 });
+          wallThrKey = tk; wallList = r.walls; wallThr = r.threshold; wallKey = wk; wallAt = Date.now();
         }
         ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
         for (const w of ws.on ? wallList : []) {
-          if ((w.status === 'pulled' && !ws.showPulled) || (w.status === 'broken' && !ws.showBroken)) continue;
-          const alpha = wallAlpha(w, nowT, ws.fadeMs), full = wallWidth(w.peak, wallThr);
+          if (w.start > nowT || (w.status === 'pulled' && !ws.showPulled) || (w.status === 'broken' && !ws.showBroken)) continue;
+          const alpha = wallAlpha(w, nowT, ws.fadeMs), full = wallWidth(w.strength, wallThr);
           // Where red means size, the line runs thinner along the top of its row, so the row's own colour is never covered.
           const lw = Math.max(1, full / 2);
-          const y = priceToY((Math.floor(w.index / g) + 1) * bs, top, band, H) - lw / 2 - 1;
+          const y = priceToY((Math.floor(w.high / g) + 1) * bs, top, band, H) - lw / 2 - 1;
           if (alpha <= .02 || y < 0 || y > H) continue;
           const xa = Math.max(0, xAt(w.start)), xb = w.endedAt === null ? W : Math.min(W, xAt(w.endedAt));
           const color = w.status === 'broken' ? cMuted : w.side === 'bid' ? cUp : cDown;
           const xe = Math.max(xa + 2, xb);
-          ctx.setLineDash(w.status === 'pulled' ? [5, 4] : []);
-          // Dark halo keeps the line readable on top of bright liquidity cells.
-          ctx.globalAlpha = alpha * .7; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineWidth = lw + 2;
-          ctx.beginPath(); ctx.moveTo(xa, y); ctx.lineTo(xe, y); ctx.stroke();
-          ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = lw;
-          ctx.beginPath(); ctx.moveTo(xa, y); ctx.lineTo(xe, y); ctx.stroke();
+          // Where the recording didn't reach the order the line is only dotted: seen before and after, not in between.
+          const parts: [number, number, boolean][] = []; let at = xa;
+          for (const [from, to] of w.unseen ?? []) { const u0 = Math.min(xe, Math.max(at, xAt(from) + colW)), u1 = Math.min(xe, Math.max(u0, xAt(to) - colW)); if (u1 - u0 < 4) continue; parts.push([at, u0, false], [u0, u1, true]); at = u1; }
+          parts.push([at, xe, false]);
+          for (const [p0, p1, unseen] of parts) {
+            if (p1 <= p0) continue;
+            const strong = unseen ? alpha * .55 : alpha, wide = unseen ? 1 : lw;
+            ctx.setLineDash(unseen ? [1.5, 5] : w.status === 'pulled' ? [5, 4] : []);
+            // Dark halo keeps the line readable on top of bright liquidity cells.
+            ctx.globalAlpha = strong * .7; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineWidth = wide + 2;
+            ctx.beginPath(); ctx.moveTo(p0, y); ctx.lineTo(p1, y); ctx.stroke();
+            ctx.globalAlpha = strong; ctx.strokeStyle = color; ctx.lineWidth = wide;
+            ctx.beginPath(); ctx.moveTo(p0, y); ctx.lineTo(p1, y); ctx.stroke();
+          }
           const size = c.bubbleUnit === 'USDT' ? compact(w.size) : `${bubbleNumber(w.size / w.price)} ${symbol.replace(/USDT$/, '')}`;
           const status = WALL_STATUS_LABEL[w.status], eaten = w.status === 'pulled' || w.status === 'broken' ? wallEaten(w) : null;
           const away = w.status === 'active' && !mobileRef.current && Number.isFinite(price) && price > 0 ? ` · ${(Math.abs(w.price - price) / price * 100).toFixed(2)}% away` : '';
-          wallLabels.push({ y, alpha, color, peak: w.peak, text: `${w.side === 'bid' ? 'Bid' : 'Ask'} wall ${size} · ${wallAge((w.endedAt ?? nowT) - w.start)}${status ? ` · ${status}` : ''}${eatenText(eaten, w.status)}${away}` });
+          wallLabels.push({ y, alpha, color, peak: w.strength, ...(navOn() && w.endedAt !== null ? { end: { x: xe, text: `${status || (w.touched ? 'Traded away' : 'Ended')} ${size}` } } : {}), text: `${w.side === 'bid' ? 'Bid' : 'Ask'} wall ${size} · ${wallAge((w.endedAt ?? nowT) - w.start)}${status ? ` · ${status}` : ''}${eatenText(eaten, w.status)}${away}` });
         }
         ctx.restore(); ctx.setLineDash([]);
       }
@@ -534,8 +550,8 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
         if (Date.now() - markerAt >= 1000) {
           markerAt = Date.now();
           const midIdx = Math.floor((top - band / 2) / buffer.bucket), half = Math.min(600, Math.ceil(band / buffer.bucket));
-          const thr = ws.on || alertWalls ? wallThr : wallThreshold(cols, midIdx - half, midIdx + half, 1);
-          markerEngine.process(navOn() ? cols : cols.slice(0, -1), buffer.bucket, thr, want, stepMs); // the slot still filling waits
+          const thr = ws.on || alertWalls ? wallThr : wallThreshold(cols, midIdx - half, midIdx + half, 1, drawn);
+          markerEngine.process(navOn() ? cols : cols.slice(0, -1), buffer.bucket, thr, want, stepMs, drawn); // the slot still filling waits
         }
         ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip(); ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
         const t0 = cols[0]?.time ?? 0, t1 = cols.at(-1)?.time ?? 0;
@@ -653,7 +669,9 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       if (wallLabels.length) {
         ctx.save(); ctx.font = '10px sans-serif'; ctx.textAlign = 'right';
         const used: number[] = [];
-        for (const l of [...wallLabels].sort((a, b) => b.peak - a.peak)) {
+        const tags: { x: number; y: number; w: number }[] = [], bySize = [...wallLabels].sort((a, b) => b.peak - a.peak);
+        for (const l of bySize) {
+          if (l.end) continue;
           // Stack nearby labels with 14px clearance instead of hiding them; skip only when no free slot fits.
           let ly = Math.min(H - 4, Math.max(10, l.y - 3));
           for (let k = 0; k < 8 && used.some(u => Math.abs(u - ly) < 14); k++) { const hit = used.find(u => Math.abs(u - ly) < 14)!; ly = l.y >= hit ? hit + 14 : hit - 14; }
@@ -662,6 +680,17 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
           const tw = ctx.measureText(l.text).width;
           ctx.globalAlpha = .88; ctx.fillStyle = cBg; ctx.fillRect(W - tw - 9, ly - 10, tw + 8, 14);
           ctx.globalAlpha = Math.max(.7, l.alpha); ctx.fillStyle = l.color; ctx.fillText(l.text, W - 5, ly);
+          tags.push({ x: W - tw - 9, y: ly, w: tw + 9 });
+        }
+        // Finished walls back in time: a small word where the line ends; the largest first, and none over another.
+        ctx.font = '9px sans-serif'; ctx.textAlign = 'left';
+        for (const l of bySize) {
+          if (!l.end) continue;
+          const tw = ctx.measureText(l.end.text).width + 6, x = l.end.x + 3, y = Math.min(H - 4, Math.max(10, l.y + 4));
+          if (x + tw > W || x < 0 || (x < 145 && y < 60) || tags.some(q => x < q.x + q.w + 3 && q.x < x + tw + 3 && Math.abs(q.y - y) < 13)) continue;
+          tags.push({ x, y, w: tw });
+          ctx.globalAlpha = .8; ctx.fillStyle = cBg; ctx.fillRect(x, y - 9, tw, 12);
+          ctx.globalAlpha = .95; ctx.fillStyle = l.color; ctx.fillText(l.end.text, x + 3, y);
         }
         ctx.restore();
       }
@@ -826,7 +855,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
 
     const goTo = (end: number) => { if (hand) hand = { follow: true }; nav.current.end = clampEnd(end); nav.current.pendingCenter = true; navKey = ''; setLive(false); dirty = true; schedule(); };
     const goLive = () => {
-      nav.current.end = null; nav.current.pendingCenter = false; navKey = ''; setLive(true);
+      nav.current.end = null; nav.current.pendingCenter = false; navKey = ''; nowAt = 0; setLive(true);
       const p = fixture ? demoPrice : priceNow();
       if (hand) hand = { follow: true }; else if (p !== undefined && Number.isFinite(p)) view.current.center = p;
       dirty = true; schedule();
@@ -872,6 +901,25 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       }
       dirty = true; schedule();
     };
+    /** A wheel turn over the plot zooms time around the moment under the pointer, live and back in time, as on the candle chart. */
+    const wheelTime = (next: number, x: number) => {
+      const c = controls.current, was = c.windowMin, { W, HW, least } = layout, now = Date.now(), end = nav.current.end;
+      if (next === was || !HW) return;
+      if (replayRef.current.on) { zoomTime(next, x / HW); return; }
+      let shown: { windowMin: number; now: number; behind: number };
+      if (end === null) shown = liveZoom(was, next / was, x, HW, least, W);
+      else {
+        const to = zoomedEnd(end, was * 60000, next * 60000, x / W);
+        if (to < now - 500) { zoomTime(next, x / W); return; }
+        // Zoomed out up to the present: it comes in from the right, and the picture is live again.
+        const at = Math.max(least, W - (to - now) / (next * 60000) * W);
+        goLive(); shown = { windowMin: next * at / W, now: at, behind: 0 };
+      }
+      const windowMin = clampWindow(shown.windowMin, longest());
+      nowAt = shown.now / W; c.windowMin = wheelWindow = windowMin; setWindowMin(windowMin);
+      if (shown.behind > 500) { nowAt = 0; nav.current.end = Math.max(now - shown.behind, earliestEnd(oldestMs(), windowMin * 60000, now)); setLive(false); }
+      dirty = true; schedule();
+    };
     /** Price zoom from a range to a new height; the price at `at` (0 top, 1 bottom) stays where it is. */
     const zoomPrice = (from: PriceView, to: number, at: number) => {
       const band = clampBand(to), anchor = from.center + from.band * (.5 - at);
@@ -886,7 +934,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       const sx = e.deltaX * unit, sy = e.deltaY * unit;
       const act = wheelAct(sx, sy, e.shiftKey, e.ctrlKey, e.clientX - rect.left <= (layout.W || rect.width - AXIS_W));
       if (act === 'move') panTime(-(sx || sy));
-      if (act === 'zoom') zoomTime(wheelZoom(controls.current.windowMin, e.deltaMode === 1 ? sy * 2 : sy, longest()), (e.clientX - rect.left) / (layout.HW || 1));
+      if (act === 'zoom') wheelTime(wheelZoom(controls.current.windowMin, e.deltaMode === 1 ? sy * 2 : sy, longest()), e.clientX - rect.left);
       if (act !== 'price') return;
       const H = layout.H || rect.height - AXIS_H;
       zoomPrice(view.current, view.current.band * Math.exp(sy * 0.0015), (e.clientY - rect.top) / H);
@@ -1000,7 +1048,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       tip.style.left = `${Math.max(4, Math.min(clientX - rect.left + 12, W - 190))}px`;
       tip.style.top = `${Math.max(4, clientY - rect.top - 12)}px`;
       const when = stamp(col.time, true);
-      tip.textContent = col.empty ? `${when} · No data recorded` : `${specRef.current ? formatPrice(cellPrice, specRef.current) : cellPrice.toFixed(2)} · ${when} · ${col.gap ? 'gap' : beyond ? 'the order book has no data this far from price' : `resting ${compact(v)} USDT${share >= .1 ? ` · ${share.toFixed(1)}% of ${below ? 'bids' : 'asks'}` : ''}`}`;
+      tip.textContent = col.empty ? `${when} · No data recorded` : `${specRef.current ? formatPrice(cellPrice, specRef.current) : cellPrice.toFixed(2)} · ${when} · ${col.gap ? 'gap' : beyond ? 'the order book has no data this far from price' : `resting ${compact(v)} USDT${share >= .1 ? ` · ${share.toFixed(1)}% of ${below ? 'bids' : 'asks'}` : ''}${savedDepth(col.cover, (rowTop - (g - 1) / 2 + .5) * buffer.bucket) < Infinity ? ' · part of the book was not saved this far' : ''}`}`;
     };
     const onUp = (e: PointerEvent) => {
       const tap = dragging && !axis && e.pointerType === 'touch';

@@ -67,7 +67,7 @@ export const heatPos = (value: number, lo: number, hi: number): number => value 
 
 // The colour range is read from the order book on screen, so there is none until a book has arrived: the hour of price
 // history before it has no order sizes, and a range set from nothing (0 to 1 USDT) would paint every real order as the largest.
-export type BookScale = { lo: number; hi: number; /** How much stronger recorded rows are drawn, see recordedLift. */ lift: number; at: number; books: number };
+export type BookScale = { lo: number; hi: number; /** How much stronger recorded rows are drawn, see recordedLift. */ lift: number; at: number; books: number; /** Read from a live book, and whether recorded rows were measured against it. */ live?: boolean; joined?: boolean };
 /** The largest rows start at this many times the usual one, so a book of nearly equal rows stays blue. */
 export const USUAL_TO_LARGEST = 3;
 export const SCALE_EVERY_MS = 5000, SCALE_EARLY_MS = 1000, SCALE_EARLY_BOOKS = 12, SCALE_SAMPLES = 48;
@@ -87,17 +87,23 @@ export function bookSizes(cols: readonly Column[], rows: number, topIdx: number 
   }
   return { values, books: book.length, recorded };
 }
-/** Is it time to read the sizes again? At once while there is no range, every second while the book is new, then every five. */
-export const scaleDue = (scale: BookScale | null, now: number) => !scale || now - scale.at >= (scale.books < SCALE_EARLY_BOOKS ? SCALE_EARLY_MS : SCALE_EVERY_MS);
+/** Is it time to read the sizes again? At once while there is no range, every second while the book is new or recorded rows
+ *  have come in that were not measured against it yet, then every five. */
+export const scaleDue = (scale: BookScale | null, now: number, history = false) => !scale || now - scale.at >= (scale.books < SCALE_EARLY_BOOKS || (history && scale.live && !scale.joined) ? SCALE_EARLY_MS : SCALE_EVERY_MS);
 /** The colour range for the rows given. With no sizes in them the last range stays; null until the first book. */
 export function bookScale(last: BookScale | null, cols: readonly Column[], rows: number, topIdx: number | ((c: Column) => number), g: number, lowCut: number, highCut: number, now: number, stronger = 1): BookScale | null {
   const { values: fine, books, recorded } = bookSizes(cols, rows, topIdx, g), values = fine.length ? fine : recorded;
   if (!values.length) return last && { ...last, at: now, books };
+  // Back in time there are only recorded rows: they keep the live book's range, and the strength they had beside it, so an
+  // order looks the same scrolled back as it did live and the legend doesn't change.
+  if (!fine.length && last?.live && last.joined) return { ...last, at: now, books };
   const { lo, hi } = scaleRange(values, lowCut, highCut);
   // Rows of nearly one size have no largest order: they sit in the calm part, not at red.
   const top = (v: number[], high: number) => Math.max(high, percentile(v, 50) * USUAL_TO_LARGEST);
-  const lift = fine.length && recorded.length ? top(fine, hi) / top(recorded, scaleRange(recorded, lowCut, highCut).hi) * stronger : 1;
-  return { lo, hi: top(values, hi), lift, at: now, books };
+  const against = fine.length ? top(fine, hi) : last?.live ? last.hi : 0;
+  const lift = against && recorded.length ? against / top(recorded, scaleRange(recorded, lowCut, highCut).hi) * stronger : 1;
+  if (!fine.length && last?.live) return { ...last, lift, at: now, books };
+  return { lo, hi: top(values, hi), lift, at: now, books, live: fine.length > 0, joined: fine.length > 0 && recorded.length > 0 };
 }
 /** The terminal's range is read this many buckets either side of each moment's own price, never from the rows on screen: an
  *  order keeps its colour, and the legend its numbers, however far the price is zoomed or moved. */

@@ -5,6 +5,7 @@
 import type { TradeSource } from './live-price';
 import type { HistoryBar } from './heatmap-data';
 import type { RecordedSnapshot } from './heatmap-recorded';
+import { NOTHING_SAVED, coverOf } from './heatmap-saved';
 
 export const JOINED_EXCHANGES: readonly TradeSource[] = ['binance', 'bybit'];
 /** Gold is the only pair shown from both exchanges; every other pair keeps the exchange the live price picked. */
@@ -34,15 +35,16 @@ const hasBook = (s: RecordedSnapshot) => s.bids.length > 0 || s.asks.length > 0;
 export function joinSnapshot(a: RecordedSnapshot, b: RecordedSnapshot | undefined): RecordedSnapshot {
   const trade_levels = b ? [...(a.trade_levels ?? []), ...(b.trade_levels ?? [])] : a.trade_levels;
   const out: RecordedSnapshot = { ...a, source: 'both', ...(trade_levels ? { trade_levels } : {}) };
-  if (!b || !hasBook(b)) return out;
-  if (!hasBook(a)) return { ...out, step: b.step, base: b.base, bids: b.bids, asks: b.asks };
+  // Each book was saved only so far from the price, and one can be missing for a moment: `cover` says who was looked at where.
+  if (!b || !hasBook(b)) return hasBook(a) ? { ...out, cover: [coverOf(a), NOTHING_SAVED] } : out;
+  if (!hasBook(a)) return { ...out, step: b.step, base: b.base, bids: b.bids, asks: b.asks, cover: [NOTHING_SAVED, coverOf(b)] };
   // Rows of another size or between the first one's rows can't be added up: the first book stands alone.
-  if (Math.abs(a.step - b.step) > 1e-9) return out;
+  if (Math.abs(a.step - b.step) > 1e-9) return { ...out, cover: [coverOf(a)] };
   const shift = Math.round((b.base - a.base) / a.step), lo = Math.min(0, shift);
-  if (Math.abs(b.base - a.base - shift * a.step) > a.step / 100) return out;
+  if (Math.abs(b.base - a.base - shift * a.step) > a.step / 100) return { ...out, cover: [coverOf(a)] };
   const size = Math.max(a.bids.length, a.asks.length, shift + b.bids.length, shift + b.asks.length) - lo;
   const add = (x: readonly number[], y: readonly number[]) => { const r = new Array<number>(size).fill(0); x.forEach((v, i) => { r[i - lo]! += v; }); y.forEach((v, i) => { r[i + shift - lo]! += v; }); return r; };
-  return { ...out, base: a.base + lo * a.step, bids: add(a.bids, b.bids), asks: add(a.asks, b.asks) };
+  return { ...out, base: a.base + lo * a.step, bids: add(a.bids, b.bids), asks: add(a.asks, b.asks), cover: [coverOf(a), coverOf(b)] };
 }
 
 const joined = new WeakMap<readonly RecordedSnapshot[], { other: readonly RecordedSnapshot[]; rows: RecordedSnapshot[] }>();
@@ -52,7 +54,7 @@ export function joinRecorded(price: readonly RecordedSnapshot[], other: readonly
   if (hit && hit.other === other) return hit.rows;
   const by = new Map(other.map(r => [Date.parse(r.ts), r]));
   const rows = price.map(r => { const t = Date.parse(r.ts), pair = by.get(t); by.delete(t); return joinSnapshot(r, pair); });
-  if (by.size) { for (const r of by.values()) rows.push({ ...r, source: 'both' }); rows.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts)); }
+  if (by.size) { for (const r of by.values()) rows.push({ ...r, source: 'both', ...(hasBook(r) ? { cover: [NOTHING_SAVED, coverOf(r)] } : {}) }); rows.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts)); }
   joined.set(price, { other, rows });
   return rows;
 }

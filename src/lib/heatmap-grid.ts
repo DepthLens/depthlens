@@ -3,6 +3,7 @@
 // price rows are joined until each one is thick enough to read. No sockets, no canvas, no React.
 import { ROWS, type Column, type HeatTrade } from './heatmap-data';
 import { niceStep } from './tool-layout';
+import { savedDepth } from './heatmap-saved';
 
 export const SLOT_MIN_PX = 1; // a slot never gets thinner than this
 export const ROW_MIN_PX = 2.5; // nor a price row: an order is a line of a few pixels with softer rows around it, not a brick
@@ -17,6 +18,42 @@ export function slotSeconds(windowMin: number, width: number, base = 1): number 
 
 const isBook = (c: Column) => !c.gap && !c.priceOnly && !c.empty && c.data.length > 0;
 
+/** Mean of the books in one slot. Books saved less far from the price than others say nothing about the rows they don't
+ *  reach: such a row is the mean of the books that reach furthest there, so an order doesn't fade where one of them ends. */
+function meanBook(books: readonly Column[], origin: number, bucket: number): Float32Array {
+  const data = new Float32Array(ROWS), partial = books.length > 1 && books.some(b => b.cover);
+  if (!partial) {
+    for (const b of books) { const shift = b.origin - origin, from = Math.max(0, -shift), to = Math.min(b.data.length, ROWS - shift); for (let i = from; i < to; i++) data[i + shift]! += b.data[i]!; }
+    if (books.length > 1) for (let i = 0; i < ROWS; i++) data[i]! /= books.length;
+    return data;
+  }
+  // Between two edges of what was saved, the same books count for every row.
+  const edges = new Set([0, ROWS]);
+  for (const b of books) for (const r of b.cover ?? []) for (const p of r) { const i = Math.ceil(p / bucket - .5 - 1e-6) - origin; if (i > 0 && i < ROWS) edges.add(i); }
+  const at = [...edges].sort((x, y) => x - y);
+  for (let e = 1; e < at.length; e++) {
+    const from = at[e - 1]!, to = at[e]!, mid = (origin + from + .5) * bucket, depth = books.map(b => savedDepth(b.cover, mid)), most = Math.max(...depth);
+    let n = 0;
+    for (let k = 0; k < books.length; k++) {
+      if (depth[k] !== most) continue;
+      n++; const d = books[k]!.data, shift = books[k]!.origin - origin, end = Math.min(to, d.length + shift);
+      for (let i = Math.max(from, shift); i < end; i++) data[i]! += d[i - shift]!;
+    }
+    if (n > 1) for (let i = from; i < to; i++) data[i]! /= n;
+  }
+  return data;
+}
+/** What the books of one slot were saved for together; nothing to say when one of them is known everywhere. */
+function coverOfAll(books: readonly Column[]): Column['cover'] {
+  const first = books[0]?.cover; if (!first || books.some(b => !b.cover)) return undefined;
+  const most = Math.max(...books.map(b => b.cover!.length));
+  return Array.from({ length: most }, (_, k) => {
+    let lo = Infinity, hi = -Infinity;
+    for (const b of books) { const r = b.cover![k]; if (r && r[1] > r[0]) { lo = Math.min(lo, r[0]); hi = Math.max(hi, r[1]); } }
+    return hi > lo ? [lo, hi] as const : [0, 0] as const;
+  });
+}
+
 /** One slot from the columns inside it: mean book, all trades, every price in order. */
 export function joinColumns(part: readonly Column[], time: number, bucket: number): Column {
   const only = part[0]!;
@@ -25,9 +62,7 @@ export function joinColumns(part: readonly Column[], time: number, bucket: numbe
   const price = (priced[priced.length - 1] ?? last).price;
   let origin = last.origin, data: Float32Array = last.data;
   if (books.length) {
-    origin = Math.floor(books[books.length - 1]!.price / bucket) - ROWS / 2; data = new Float32Array(ROWS);
-    for (const b of books) { const shift = b.origin - origin, from = Math.max(0, -shift), to = Math.min(b.data.length, ROWS - shift); for (let i = from; i < to; i++) data[i + shift]! += b.data[i]!; }
-    if (books.length > 1) for (let i = 0; i < ROWS; i++) data[i]! /= books.length;
+    origin = Math.floor(books[books.length - 1]!.price / bucket) - ROWS / 2; data = meanBook(books, origin, bucket);
   }
   const trades = new Map<number, HeatTrade>();
   for (const c of part) for (const [k, t] of c.trades) {
@@ -46,6 +81,7 @@ export function joinColumns(part: readonly Column[], time: number, bucket: numbe
   if (part.every(c => c.empty)) out.empty = true;
   if (part.some(c => c.recorded)) out.recorded = true;
   if (books.length && books.every(c => c.rowStep)) out.rowStep = Math.max(...books.map(c => c.rowStep!));
+  const cover = coverOfAll(books); if (cover) out.cover = cover;
   if (bar) out.bar = bar;
   if (part.some(c => c.mixed)) out.mixed = true;
   return out;
@@ -151,6 +187,14 @@ export function pinchZoom(from: Pinch, dx: number, dy: number): { from: Pinch; t
 }
 /** Where a paused picture ends after a zoom, so the moment under the pointer (0 left, 1 right) stays under it. */
 export const zoomedEnd = (end: number, fromMs: number, toMs: number, at: number): number => end + (1 - Math.max(0, Math.min(1, at))) * (toMs - fromMs);
+/** A wheel zoom of the picture that ends live, as on the candle chart: the moment under the pointer stays under it. `now` is
+ *  where the present stands (px from the left), `least` where it stands with all of its room to the right, `width` the whole
+ *  plot. Zooming in on the past moves the present to the right until it leaves the picture, which is then back in time and
+ *  ends `behind` ms ago; zooming out brings it back. To the right of the present there is nothing to hold, so it stays put. */
+export function liveZoom(windowMin: number, factor: number, x: number, now: number, least: number, width: number): { windowMin: number; now: number; behind: number } {
+  const perPx = windowMin / now * factor, at = Math.max(0, Math.min(now, x)), to = Math.max(least, at + (now - at) / factor);
+  return to > width ? { windowMin: perPx * width, now: least, behind: (to - width) * perPx * 60000 } : { windowMin: perPx * to, now: to, behind: 0 };
+}
 /** History is loaded for a few fixed spans, so zooming does not ask for it again at every step. */
 export const loadSpan = (windowMin: number): number => [5, 15, 30, 60].find(m => m >= windowMin) ?? ZOOM_MAX_RECORDED;
 export function windowLabel(windowMin: number): string {

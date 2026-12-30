@@ -1,6 +1,8 @@
 // Browser-safe order-book behaviour markers (context only, never signals): Pulled, Iceberg, Absorption.
 // Processes columns incrementally so the 1 Hz check stays cheap in live and recorded history.
 import type { Column } from './heatmap-data';
+import { recordedLift } from './heatmap-pro';
+import { rowBuckets, savedDepth } from './heatmap-saved';
 
 export type MarkerKind = 'pulled' | 'iceberg' | 'absorption';
 export type Marker = { kind: MarkerKind; time: number; price: number; index: number; side: 'buy' | 'sell' | 'bid' | 'ask'; size: number; detail: string; hidden?: number; buy?: number; sell?: number };
@@ -27,8 +29,8 @@ export class MarkerEngine {
     this.seen.set(k, m.time); this.markers.push(m);
     if (this.markers.length > 600) this.markers.splice(0, this.markers.length - 600);
   }
-  // wallThr: current top-1% resting size; tick: bucket size in price; stepMs: column spacing.
-  process(cols: readonly Column[], bucket: number, wallThr: number, s: MarkerSettings, stepMs: number) {
+  // wallThr: current top-1% resting size; tick: bucket size in price; stepMs: column spacing; view: how recorded rows are drawn beside live ones.
+  process(cols: readonly Column[], bucket: number, wallThr: number, s: MarkerSettings, stepMs: number, view = { lift: 1, row: 0 }) {
     const lagOf = (ms: number) => Math.max(1, Math.round(ms / Math.max(1000, stepMs)));
     const pullLag = lagOf(PULL_WINDOW_MS), winLag = lagOf(ICE_WINDOW_MS);
     let start = cols.findIndex(c => c.time > this.lastTime);
@@ -41,13 +43,16 @@ export class MarkerEngine {
       // Pulled: a wall shrinks ≥70% within 10s while price stays ≥0.05% away and almost nothing traded there.
       const before = cols[ci - pullLag];
       if (s.pulled && wallThr > 0 && usable(before)) {
+        // A saved row is one order over several buckets, and where a book was saved less far than before nothing was seen to leave.
+        const q = rowBuckets(before!, bucket), same = rowBuckets(c, bucket) === q, k0 = recordedLift(view.lift, before!.rowStep, view.row);
         const lo = Math.max(before!.origin, c.origin), hi = Math.min(before!.origin + before!.data.length, c.origin + c.data.length);
-        for (let i = lo; i < hi; i++) {
-          const was = cell(before!, i); if (was < wallThr) continue;
-          const now = cell(c, i); if (now > was * (1 - PULL_DROP)) continue;
-          const price = (i + .5) * bucket;
+        for (let i = q > 1 ? Math.ceil((lo - (q >> 1)) / q) * q + (q >> 1) : lo; same && i < hi; i += q) {
+          const was = cell(before!, i) * q; if (was / q * k0 < wallThr) continue;
+          const now = cell(c, i) * q; if (now > was * (1 - PULL_DROP)) continue;
+          const price = (i - (q >> 1) + q / 2) * bucket;
+          if (savedDepth(c.cover, price) < savedDepth(before!.cover, price)) continue;
           if (Math.abs(price - c.price) / c.price < PULL_AWAY) continue;
-          let traded = 0; for (let k = ci - pullLag + 1; k <= ci; k++) { const t = cols[k] ? tradedAt(cols[k]!, i) : null; if (t) traded += t.buy + t.sell; }
+          let traded = 0; for (let k = ci - pullLag + 1; k <= ci; k++) { for (let j = 0; j < q; j++) { const t = cols[k] ? tradedAt(cols[k]!, i - (q >> 1) + j) : null; if (t) traded += t.buy + t.sell; } }
           if (traded > (was - now) * 0.1) continue;
           this.add({ kind: 'pulled', time: c.time, price, index: i, side: i < pi ? 'bid' : 'ask', size: was - now, detail: `Pulled ${i < pi ? 'bid' : 'ask'}: resting size fell ${Math.round((1 - now / was) * 100)}% in ${Math.round(PULL_WINDOW_MS / 1000)}s with little trading` });
         }
