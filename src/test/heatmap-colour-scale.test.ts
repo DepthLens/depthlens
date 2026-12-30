@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { heatPos, priceScale, recordedLift, scaleColumns, usualBend } from '@/lib/heatmap-pro';
+import { USUAL_POS, heatPos, heldPos, priceScale, recordedLift, scaleColumns } from '@/lib/heatmap-pro';
 import { HEAT_LOOK } from '@/lib/heatmap-paint';
 import { colorFor, heatColor } from '@/lib/heatmap-data';
 
@@ -57,9 +57,22 @@ describe('the colour range at every time zoom', () => {
   });
   it('zoomed in on a few saved books full of large orders, their colours stay as they were', () => {
     const close = priceScale(scale, scaleColumns([saved(10_000, 2, 900_000), saved(11_000, 2, 900_000)], second), 1, 25, 97, 9_000)!;
-    expect(close).toMatchObject({ lift: scale.lift, bend: scale.bend, joined: true });
+    expect(close).toMatchObject({ lift: scale.lift, usual: scale.usual, joined: true });
   });
-  it('the usual saved row is brought to the usual live one, the largest stays the largest', () => {
-    const bend = usualBend(.02, .1); expect(.1 ** bend).toBeCloseTo(.02); expect(1 ** bend).toBe(1); expect(usualBend(.1, .02)).toBe(1);
+  it('the usual row is brought to the edge of black, a large order keeps its colour and a larger one never looks smaller', () => {
+    for (const usual of [.07, .1, .2, .33, .9]) {
+      const held = heldPos(usual), steps = Array.from({ length: 101 }, (_, i) => held(i / 100));
+      if (usual < .5) expect(held(usual)).toBeCloseTo(USUAL_POS);
+      expect(held(1)).toBe(1); expect(held(0)).toBe(0);
+      steps.forEach((v, i) => { if (i) expect(v).toBeGreaterThanOrEqual(steps[i - 1]!); });
+    }
+    expect(heldPos(.07)(.5)).toBe(.5); expect(heldPos(.005)(.1)).toBe(.1); expect(heldPos()(.1)).toBe(.1);
+  });
+  it('live rows and saved rows both have their usual one there, so neither half is a flat blue', () => {
+    expect(scale.usual).toBeGreaterThan(0); expect(scale.liveUsual).toBeGreaterThan(0);
+    for (const [col, usual, lift] of [[live(0) as never as { data: Float32Array }, scale.liveUsual, 1], [saved(0) as never as { data: Float32Array }, scale.usual, scale.lift]] as const) {
+      const at = [...col.data].map(v => heldPos(usual)(heatPos(v * lift, scale.lo, scale.hi)));
+      expect(at.filter(v => v <= USUAL_POS * 1.05).length / at.length).toBeGreaterThan(.4); expect(Math.max(...at)).toBeGreaterThan(.55);
+    }
   });
 });

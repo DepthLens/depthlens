@@ -91,34 +91,6 @@ function refreshFrom(known: { fullAt: number; rows: RecordedSnapshot[] } | undef
 const joinRows = (known: readonly RecordedSnapshot[], fresh: RecordedSnapshot[], from: number, since: number): RecordedSnapshot[] =>
   since <= from ? fresh : [...known.filter(r => { const t = Date.parse(r.ts); return t >= from && t < since; }), ...fresh];
 
-const cache = new Map<string, { at: number; rows: RecordedSnapshot[] }>();
-const newest = new Map<string, { fullAt: number; before: number; rows: RecordedSnapshot[] }>();
-// Fetch recorded snapshots older than `before`, thinned on the server. Cached for 60 seconds.
-export async function loadRecorded(windowMin: number, before: number, symbol: string, exchange: TradeSource = 'binance'): Promise<RecordedSnapshot[]> {
-  const every = recordedEvery(windowMin);
-  const session = await recorderSession();
-  const k = `${session.user.id}:${named(symbol, exchange)}:${windowMin}:${Math.floor(before / 60000)}`;
-  const hit = cache.get(k);
-  if (hit && Date.now() - hit.at < 60000) return hit.rows;
-  const nk = `${session.user.id}:${named(symbol, exchange)}:${windowMin}`, seen = newest.get(nk), known = seen && seen.before <= before ? seen : undefined;
-  const start = Date.now() - windowMin * 60000, since = refreshFrom(known, every, start);
-  const from = new Date(since).toISOString(), to = new Date(before).toISOString();
-  const fresh: RecordedSnapshot[] = [];
-  for (let off = 0; off < MAX_COLS + 1000; off += 1000) {
-    const data = await readRows(symbol, exchange, { from, to, every, offset: off, limit: 1000 });
-    fresh.push(...data);
-    if (data.length < 1000) break;
-  }
-  for (const [key, value] of cache) if (Date.now() - value.at >= 60000) cache.delete(key);
-  const rows = joinRows(known?.rows ?? [], fresh, start, since);
-  if (rows.length) {
-    cache.set(k, { at: Date.now(), rows });
-    newest.delete(nk); newest.set(nk, { fullAt: since > start && known ? known.fullAt : Date.now(), before, rows });
-    if (newest.size > 4) newest.delete(newest.keys().next().value!);
-  }
-  return rows;
-}
-
 export type RecorderStatus = { last: string | null; lastHour: number; gaps: number; maxGapSec: number; lastSource: string | null };
 export async function loadRecorderStatus(symbol: string): Promise<RecorderStatus | null> {
   const data = await recorderRead<{ recorder: RecorderStatus }>('status', symbol);
@@ -210,21 +182,25 @@ export function retentionLine(s: RetentionStats, now = Date.now()): string {
   const warn = s.warning ? ` · Warning: ${s.warning}` : '';
   return `History kept: ${dayLabel(s.first)} – today (${days} day${days === 1 ? '' : 's'}) · Data ${mb(s.bytes)} MB of ${mb(s.budget)} MB${fit}${removed}${warn}`;
 }
-export const RECORDED_PAGE_ROWS = 1000;
+// Small pages, so each answer comes back well inside the service's own time limit and the newest part is on screen first.
+// A coarser step costs the recorder more per row (it looks through all the books of that time), so those pages are shorter.
+export const pageRows = (every: number) => every <= 5 ? 360 : every < 600 ? 240 : 120;
 // Server thinning used while browsing back: 5s (the recording rate) up to 60 min windows, else the long-window rate.
 export const pageEvery = (windowMin: number) => windowMin <= 60 ? 5 : recordedEvery(windowMin);
-export const pageSpanMs = (every: number) => every * 1000 * RECORDED_PAGE_ROWS;
+export const pageSpanMs = (every: number) => every * 1000 * pageRows(every);
 
-// Fixed time pages so going back and forth reuses the same cache keys. Closed pages are kept (LRU, 16 pages, bounding memory);
-// pages touching the last minute expire after 30 seconds. Failures are never cached.
-const pages = new Map<string, { at: number; fullAt: number; closed: boolean; rows: RecordedSnapshot[] }>();
+// Fixed time pages so going back and forth reuses the same cache keys. Closed pages are kept (LRU, bounding memory);
+// pages touching the last minute are read again after 30 seconds. Failures are never cached.
+const MAX_PAGES = 64, OPEN_MS = 30000;
+type Page = { at: number; fullAt: number; firstAt: number; closed: boolean; rows: RecordedSnapshot[] };
+const pages = new Map<string, Page>();
 const inflight = new Map<string, Promise<RecordedSnapshot[]>>();
 let pageUser: string | null = null;
 const pageKey = (every: number, page: number, symbol: string, exchange: TradeSource = 'binance') => `${named(symbol, exchange)}:${every}:${page}`;
+const stale = (hit: Page, now: number) => !hit.closed && now - hit.at >= OPEN_MS;
 export function peekRecordedPage(every: number, page: number, now = Date.now(), symbol = '', exchange: TradeSource = 'binance'): RecordedSnapshot[] | null {
   const k = pageKey(every, page, symbol, exchange), hit = pages.get(k);
-  if (!hit) return null;
-  if (!hit.closed && now - hit.at >= 30000) return null;
+  if (!hit || stale(hit, now)) return null;
   pages.delete(k); pages.set(k, hit); // refresh LRU order
   return hit.rows;
 }
@@ -236,32 +212,30 @@ export function loadRecordedPage(every: number, page: number, symbol: string, ex
     const session = await recorderSession();
     if (pageUser !== session.user.id) { pages.clear(); pageUser = session.user.id; }
     const span = pageSpanMs(every), from = page * span, to = from + span, known = pages.get(k), since = refreshFrom(known, every, from);
-    const data = await readRows(symbol, exchange, { from: since, to, every, offset: 0, limit: RECORDED_PAGE_ROWS });
-    const rows = joinRows(known?.rows ?? [], data, from, since);
-    pages.set(k, { at: Date.now(), fullAt: since > from && known ? known.fullAt : Date.now(), closed: to < Date.now() - 60000, rows });
-    while (pages.size > 16) { const oldest = pages.keys().next().value; if (oldest === undefined) break; pages.delete(oldest); }
+    const data = await readRows(symbol, exchange, { from: since, to, every, offset: 0, limit: pageRows(every) });
+    const rows = joinRows(known?.rows ?? [], data, from, since), now = Date.now();
+    pages.delete(k); pages.set(k, { at: now, fullAt: since > from && known ? known.fullAt : now, firstAt: known?.firstAt ?? now, closed: to < now - 60000, rows });
+    while (pages.size > MAX_PAGES) { const oldest = pages.keys().next().value; if (oldest === undefined) break; pages.delete(oldest); }
     return rows;
   })().finally(() => inflight.delete(k));
   inflight.set(k, job);
   return job;
 }
-// ---- One view of one or two recordings, joined by time. An exchange that fails drops out; only when none answers is it an error.
-async function whatCame<T>(jobs: Promise<T>[]): Promise<(T | null)[]> {
-  const done = await Promise.allSettled(jobs), failed = done.find(r => r.status === 'rejected');
-  if (failed && done.every(r => r.status === 'rejected')) throw failed.reason;
-  return done.map(r => r.status === 'fulfilled' ? r.value : null);
-}
-const joinedOf = (lists: readonly (RecordedSnapshot[] | null)[]) => { const [a, b] = lists.filter(x => x !== null); return a && b ? joinRecorded(a, b) : a ?? null; };
-export async function loadRecordedOf(exchanges: readonly TradeSource[], windowMin: number, before: number, symbol: string): Promise<RecordedSnapshot[]> {
-  return joinedOf(await whatCame(exchanges.map(x => loadRecorded(windowMin, before, symbol, x)))) ?? [];
-}
-/** Null until a page of every exchange still being read is there, so a picture never starts as half of one. */
-export function peekPageOf(exchanges: readonly TradeSource[], every: number, page: number, now: number, symbol: string): RecordedSnapshot[] | null {
-  const lists = exchanges.map(x => peekRecordedPage(every, page, now, symbol, x));
-  return lists.includes(null) ? null : joinedOf(lists);
-}
-export async function loadPageOf(exchanges: readonly TradeSource[], every: number, page: number, symbol: string): Promise<void> {
-  await whatCame(exchanges.filter(x => !peekRecordedPage(every, page, Date.now(), symbol, x)).map(x => loadRecordedPage(every, page, symbol, x)));
+// ---- One view of one or two recordings, joined by time.
+const joinedOf = (lists: readonly RecordedSnapshot[][]) => { const [a, b] = lists; return a && b ? joinRecorded(a, b) : a ?? null; };
+/** How long one exchange's page waits for the other's, so a picture seldom starts as half of one. */
+export const HALF_WAIT_MS = 1500;
+/** What there is of a page now, and which exchanges still have to be read for it. A page due for its next rows keeps showing
+ *  the ones it has, and an exchange that does not answer never holds back the other. */
+export function readPageOf(exchanges: readonly TradeSource[], every: number, page: number, now: number, symbol: string, down: (x: TradeSource) => boolean = () => false): { rows: RecordedSnapshot[] | null; ask: TradeSource[] } {
+  const lists: RecordedSnapshot[][] = [], ask: TradeSource[] = []; let first = Infinity, expected = 0;
+  for (const x of exchanges) {
+    const k = pageKey(every, page, symbol, x), hit = pages.get(k);
+    if (!hit || stale(hit, now)) ask.push(x);
+    if (hit) { pages.delete(k); pages.set(k, hit); lists.push(hit.rows); first = Math.min(first, hit.firstAt); }
+    else if (!down(x)) expected++;
+  }
+  return { rows: lists.length && (!expected || now - first >= HALF_WAIT_MS) ? joinedOf(lists) : null, ask };
 }
 export function clearRecordedPages() { pages.clear(); inflight.clear(); pageUser = null; }
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fillGaps, historyRange, loadRecorded, loadRecordedOf, loadRecorderStatus, recordedEvery, snapshotToColumn, snapshotsToColumns, thinColumns } from '@/lib/heatmap-recorded';
+import { clearRecordedPages, fillGaps, historyRange, loadRecordedPage, loadRecorderStatus, pageSpanMs, readPageOf, recordedEvery, snapshotToColumn, snapshotsToColumns, thinColumns } from '@/lib/heatmap-recorded';
 import type { Column } from '@/lib/heatmap-data';
 import { ROWS } from '@/lib/heatmap-data';
 
@@ -16,46 +16,20 @@ vi.mock('@/lib/recorder-api', () => ({
 
 describe('authenticated history reads', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.clearAllMocks(); clearRecordedPages();
     mocks.session.mockResolvedValue({ data: { session: { user: { id: 'reader' } } }, error: null });
     mocks.rpc.mockImplementation(() => ({ range: mocks.page }));
   });
   it('does not call history without a restored signed-in session', async () => {
     mocks.session.mockResolvedValue({ data: { session: null }, error: null });
-    await expect(loadRecorded(15, 100000, 'BTCUSDT')).rejects.toThrow('Sign in');
+    await expect(loadRecordedPage(5, 100, 'BTCUSDT')).rejects.toThrow('Sign in');
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
   it('does not cache transport failures as empty history', async () => {
     mocks.page.mockResolvedValueOnce({ data: null, error: { message: 'permission denied' } }).mockResolvedValueOnce({ data: [{ ts: '2026-11-25T00:00:00Z' }], error: null });
-    await expect(loadRecorded(60, 200000, 'BTCUSDT')).rejects.toThrow('permission denied');
-    expect(await loadRecorded(60, 200000, 'BTCUSDT')).toHaveLength(1);
+    await expect(loadRecordedPage(5, 200, 'BTCUSDT')).rejects.toThrow('permission denied');
+    expect(await loadRecordedPage(5, 200, 'BTCUSDT')).toHaveLength(1);
     expect(mocks.page).toHaveBeenCalledTimes(2);
-  });
-  it('does not reuse history for a different cutoff', async () => {
-    mocks.page.mockResolvedValue({ data: [], error: null });
-    await loadRecorded(240, 300000, 'BTCUSDT'); await loadRecorded(240, 900000, 'BTCUSDT');
-    expect(mocks.page).toHaveBeenCalledTimes(2);
-    expect(mocks.rpc.mock.calls[1]?.[1]?.to).toBe(new Date(900000).toISOString());
-  });
-  it('a later refresh asks only for the newest rows and keeps the older ones', async () => {
-    const step = 5000, now = Math.floor(Date.now() / step) * step;
-    const row = (time: number, mid: number) => ({ ts: new Date(time).toISOString(), mid });
-    mocks.page.mockResolvedValueOnce({ data: Array.from({ length: 200 }, (_, i) => row(now - (200 - i) * step, 1)), error: null });
-    const first = await loadRecorded(30, now, 'XAUUSDT');
-    mocks.page.mockResolvedValueOnce({ data: Array.from({ length: 48 }, (_, i) => row(now - 36 * step + (i - 1) * step, 2)), error: null });
-    const next = await loadRecorded(30, now + 60000, 'XAUUSDT');
-    expect(Date.parse(String(mocks.rpc.mock.calls[1]?.[1]?.from))).toBe(now - step - 180000);
-    expect(first).toHaveLength(200);
-    const times = next.map(r => Date.parse(r.ts));
-    expect(times.every((t, i) => i === 0 || t - (times[i - 1] ?? 0) === step)).toBe(true);
-    expect(times[0]).toBe(now - 200 * step);
-    expect(next.at(-1)?.mid).toBe(2);
-  });
-  it('an older cutoff never reuses rows from after it', async () => {
-    const now = Date.now();
-    mocks.page.mockResolvedValue({ data: [{ ts: new Date(now - 10000).toISOString() }], error: null });
-    await loadRecorded(5, now, 'ETHUSDT'); await loadRecorded(5, now - 120000, 'ETHUSDT');
-    expect(Date.parse(String(mocks.rpc.mock.calls[1]?.[1]?.from))).toBeLessThan(now - 299000);
   });
   it('surfaces status read failures', async () => {
     mocks.page.mockResolvedValue({ data: null, error: { message: 'status unavailable' } });
@@ -157,17 +131,21 @@ describe('fillGaps', () => {
 
 describe('history of another exchange', () => {
   const at = Date.UTC(2026, 11, 29, 9), row = (source: string) => ({ ts: new Date(at).toISOString(), source, mid: 3600, step: .5, base: 3600, bids: [1], asks: [0] });
-  beforeEach(() => { vi.clearAllMocks(); mocks.session.mockResolvedValue({ data: { session: { user: { id: 'other' } } }, error: null }); });
+  beforeEach(() => { vi.clearAllMocks(); clearRecordedPages(); mocks.session.mockResolvedValue({ data: { session: { user: { id: 'other' } } }, error: null }); });
   it('asks by name, never mixes with the Binance cache, and refuses rows of the wrong exchange', async () => {
-    mocks.page.mockResolvedValueOnce({ data: [row('binance')], error: null }); expect((await loadRecorded(15, at + 1000, 'XAUUSDT'))[0]!.source).toBe('binance'); expect(mocks.rpc.mock.calls[0]![1]).not.toHaveProperty('exchange');
-    mocks.page.mockResolvedValueOnce({ data: [row('binance')], error: null }); await expect(loadRecorded(15, at + 1000, 'XAUUSDT', 'bybit')).rejects.toThrow();
-    mocks.page.mockResolvedValueOnce({ data: [row('bybit')], error: null }); expect((await loadRecorded(15, at + 1000, 'XAUUSDT', 'bybit'))[0]!.source).toBe('bybit'); expect(mocks.rpc.mock.calls.at(-1)![1]).toMatchObject({ exchange: 'bybit' });
+    const page = Math.floor(at / pageSpanMs(5));
+    mocks.page.mockResolvedValueOnce({ data: [row('binance')], error: null }); expect((await loadRecordedPage(5, page, 'XAUUSDT'))[0]!.source).toBe('binance'); expect(mocks.rpc.mock.calls[0]![1]).not.toHaveProperty('exchange');
+    mocks.page.mockResolvedValueOnce({ data: [row('binance')], error: null }); await expect(loadRecordedPage(5, page, 'XAUUSDT', 'bybit')).rejects.toThrow();
+    mocks.page.mockResolvedValueOnce({ data: [row('bybit')], error: null }); expect((await loadRecordedPage(5, page, 'XAUUSDT', 'bybit'))[0]!.source).toBe('bybit'); expect(mocks.rpc.mock.calls.at(-1)![1]).toMatchObject({ exchange: 'bybit' });
   });
-  it('one exchange failing leaves the other one on screen; only both failing is an error', async () => {
-    const t = at + 9_000_000;
-    mocks.page.mockResolvedValueOnce({ data: null, error: { message: 'down' } }).mockResolvedValueOnce({ data: [row('bybit')], error: null });
-    expect((await loadRecordedOf(['binance', 'bybit'], 15, t, 'XAUUSDT')).map(r => r.source)).toEqual(['bybit']);
-    mocks.page.mockResolvedValue({ data: null, error: { message: 'down' } });
-    await expect(loadRecordedOf(['binance', 'bybit'], 15, t + 9_000_000, 'XAUUSDT')).rejects.toThrow();
+  it('one exchange failing leaves the other one on screen, and the missing part is asked for again', async () => {
+    const page = Math.floor(at / pageSpanMs(5)), both = ['binance', 'bybit'] as const, now = Date.now(), none = () => false;
+    expect(readPageOf(both, 5, page, now, 'XAUUSDT', none)).toEqual({ rows: null, ask: ['binance', 'bybit'] });
+    mocks.page.mockResolvedValueOnce({ data: [row('bybit')], error: null }); await loadRecordedPage(5, page, 'XAUUSDT', 'bybit');
+    const alone = readPageOf(both, 5, page, now, 'XAUUSDT', x => x === 'binance');
+    expect(alone.rows?.map(r => r.source)).toEqual(['bybit']); expect(alone.ask).toEqual(['binance']);
+    mocks.page.mockResolvedValueOnce({ data: [row('binance')], error: null }); await loadRecordedPage(5, page, 'XAUUSDT');
+    const joined = readPageOf(both, 5, page, now, 'XAUUSDT', none);
+    expect(joined.rows?.map(r => r.source)).toEqual(['both']); expect(joined.ask).toEqual([]);
   });
 });

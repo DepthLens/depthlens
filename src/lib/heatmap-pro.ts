@@ -64,10 +64,21 @@ export function scalePos(value: number, lo: number, hi: number, contrast: number
 /** 0..1 colour position on the heatmap: in step with the size itself, so an order half as large as the largest sits half way
  * and ordinary depth stays dark. (A logarithmic scale lifts every ordinary row towards yellow and hides where the large ones are.) */
 export const heatPos = (value: number, lo: number, hi: number): number => value > lo ? Math.min(1, (value - lo) / Math.max(1e-9, hi - lo)) : 0;
+/** Where the usual resting row sits on the scale: at the edge between black and blue. */
+export const USUAL_POS = .012;
+/** In a book of many like-sized orders the usual row sits well up in the blue and the whole picture is one flat blue. Given
+ *  the usual row's own position, this brings it down to the edge of black and the sizes near it along, for live rows and for
+ *  saved ones, which hold several orders together and would otherwise come out brighter than live. Orders from four times the
+ *  usual (at least .4 of the way up) stay where they are, and a larger order never looks smaller. */
+export function heldPos(usual = 0): (at: number) => number {
+  if (!(usual > USUAL_POS)) return at => at;
+  const top = clamp(usual * 4, .4, 1), bend = Math.log(USUAL_POS / top) / Math.log(Math.min(usual, top * .8) / top);
+  return at => at > 0 && at < top ? top * (at / top) ** bend : at;
+}
 
 // The colour range is read from the order book on screen, so there is none until a book has arrived: the hour of price
 // history before it has no order sizes, and a range set from nothing (0 to 1 USDT) would paint every real order as the largest.
-export type BookScale = { /** How long a stretch of recorded books lift and bend were measured on. */ span?: number; lo: number; hi: number; /** How much stronger recorded rows are drawn, see recordedLift. */ lift: number; /** How much their smaller sizes are held down, see usualBend. */ bend?: number; at: number; books: number; /** Read from a live book, and whether recorded rows were measured against it. */ live?: boolean; joined?: boolean };
+export type BookScale = { /** How long a stretch of recorded books lift and usual were measured on. */ span?: number; lo: number; hi: number; /** How much stronger recorded rows are drawn, see recordedLift. */ lift: number; /** Where the usual recorded row and the usual live one sit on the scale, see heldPos. */ usual?: number; liveUsual?: number; at: number; books: number; /** Read from a live book, and whether recorded rows were measured against it. */ live?: boolean; joined?: boolean };
 /** The largest rows start at this many times the usual one, so a book of nearly equal rows stays blue. */
 export const USUAL_TO_LARGEST = 3;
 export const SCALE_EVERY_MS = 5000, SCALE_EARLY_MS = 1000, SCALE_EARLY_BOOKS = 12, SCALE_SAMPLES = 48;
@@ -115,13 +126,10 @@ export function bookScale(last: BookScale | null, cols: readonly Column[], rows:
   const against = fine.length ? top(fine, hi) : last?.live ? last.hi : 0;
   const lift = against && recorded.length ? against / top(recorded, scaleRange(recorded, lowCut, highCut).hi) : 1;
   if (!fine.length && last?.live) return { ...last, lift, at: now, books };
-  const bend = single.length && recorded.length ? usualBend(percentile(single, 60) / against, percentile(recorded, 50) * lift / against) : last?.bend ?? 1;
-  return { lo, hi: top(values, hi), lift, bend, at: now, books, live: fine.length > 0, joined: fine.length > 0 && recorded.length > 0, span };
+  const most = top(values, hi), at50 = (v: number[], by: number, before = 0) => v.length ? heatPos(percentile(v, 50) * by, lo, most) : before;
+  const usual = at50(recorded, clamp(lift, 1, Math.max(1, g / Math.max(1, cell))), last?.usual), liveUsual = at50(single.length ? single : fine, 1, last?.liveUsual);
+  return { lo, hi: most, lift, usual, liveUsual, at: now, books, live: fine.length > 0, joined: fine.length > 0 && recorded.length > 0, span };
 }
-/** A saved row holds several orders together, so its usual size is several times a single live row's and a quiet stretch
- *  would come out brighter recorded than live. This power brings the usual saved row down to the usual live one and leaves
- *  the largest where they are. Both sizes as a share of the largest. */
-export const usualBend = (live: number, recorded: number): number => live > 0 && recorded > 0 && live < 1 && recorded < 1 ? clamp(Math.log(live) / Math.log(recorded), 1, 3) : 1;
 /** The terminal's range is read this many buckets either side of each moment's own price, never from the rows on screen: an
  *  order keeps its colour, and the legend its numbers, however far the price is zoomed or moved. */
 export const SCALE_REACH = 100;
@@ -136,10 +144,10 @@ export function priceScale(last: BookScale | null, cols: readonly Column[], g: n
   const next = bookScale(last, cols, units * 2, c => Math.floor(c.origin + c.data.length / 2) + units * SCALE_UNIT - 1, SCALE_UNIT, lowCut, highCut, now, g);
   if (!last || !next || last.books < SCALE_EARLY_BOOKS) return next;
   // Zoomed in, the few saved rows left on screen say little about the whole: what a longer stretch showed stays in use.
-  if (last.joined && (next.span ?? 0) < (last.span ?? 0) * .9) { next.lift = last.lift; next.bend = last.bend ?? 1; next.span = last.span ?? 0; next.joined = true; }
+  if (last.joined && (next.span ?? 0) < (last.span ?? 0) * .9) { next.lift = last.lift; next.usual = last.usual ?? 0; next.span = last.span ?? 0; next.joined = true; }
   // Small changes from one reading to the next (or from a longer window) are not worth a new colour for every order.
   const steady = (a: number, b: number) => a / b < SCALE_STEADY && b / a < SCALE_STEADY;
-  return { ...next, ...steady(next.hi, last.hi) ? { lo: last.lo, hi: last.hi } : {}, ...steady(next.lift, last.lift) ? { lift: last.lift, bend: steady(next.bend ?? 1, last.bend ?? 1) ? last.bend : next.bend } : {} };
+  return { ...next, ...steady(next.hi, last.hi) ? { lo: last.lo, hi: last.hi } : {}, ...steady(next.lift, last.lift) ? { lift: last.lift, usual: steady(next.usual ?? 0, last.usual ?? 0) ? last.usual : next.usual } : {}, ...steady(next.liveUsual ?? 0, last.liveUsual ?? 0) ? { liveUsual: last.liveUsual } : {} };
 }
 /** A recorded book was saved in rows taller than the ones on screen, so each order is spread thin over several of them and
  * looks smaller than it was. Its colours are read against its own largest rows, but never above the saved row's real total. */

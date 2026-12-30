@@ -205,8 +205,6 @@ export function liveZoom(windowMin: number, factor: number, x: number, now: numb
   const perPx = windowMin / now * factor, at = Math.max(0, Math.min(now, x)), to = Math.max(least, at + (now - at) / factor);
   return to > width ? { windowMin: perPx * width, now: least, behind: (to - width) * perPx * 60000 } : { windowMin: perPx * to, now: to, behind: 0 };
 }
-/** History is loaded for a few fixed spans, so zooming does not ask for it again at every step. */
-export const loadSpan = (windowMin: number): number => [5, 15, 30, 60].find(m => m >= windowMin) ?? ZOOM_MAX_RECORDED;
 export function windowLabel(windowMin: number): string {
   const m = Math.round(windowMin), h = Math.floor(m / 60);
   if (h >= 24) { const d = Math.floor(h / 24); return h % 24 ? `${d}d ${h % 24}h` : `${d}d`; }

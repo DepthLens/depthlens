@@ -39,10 +39,11 @@ describe('heatmap time navigation grid', () => {
     expect(out.length).toBe(2880);
     expect(out[1]?.price).toBe(7);
   });
-  it('pages 1000 snapshots per request and keeps 7 days of history', () => {
+  it('reads history in small pages, so a slow recorder answers each one, and keeps 7 days', () => {
     expect(pageEvery(15)).toBe(5);
     expect(pageEvery(10080)).toBe(600);
-    expect(pageSpanMs(5)).toBe(5000000);
+    expect(pageSpanMs(5)).toBe(1800000);
+    expect([60, 600].map(pageSpanMs)).toEqual([240 * 60000, 120 * 600000]);
     expect(RECORDED_RETENTION_MS).toBe(7 * 86400000);
   });
 });
@@ -61,7 +62,7 @@ describe('paged history cache', () => {
     expect(mocks.page).toHaveBeenCalledTimes(2);
   });
   it('refreshes the open page with its newest rows only', async () => {
-    const page = Math.floor(Date.now() / 5000000), start = page * 5000000;
+    const page = Math.floor(Date.now() / 1800000), start = page * 1800000;
     const row = (time: number, mid: number) => ({ ts: new Date(time).toISOString(), mid });
     mocks.page.mockResolvedValueOnce({ data: [row(start, 1), row(start + 5000, 1), row(start + 400000, 1)], error: null });
     await loadRecordedPage(5, page, 'XAUUSDT');

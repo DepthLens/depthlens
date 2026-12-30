@@ -6,7 +6,7 @@ import { rowBuckets, savedDepth } from './heatmap-saved';
 
 export type WallStatus = 'active' | 'held' | 'pulled' | 'broken' | /** The recording stopped reaching it: how it ended isn't known. */ 'lost';
 export type WallSide = 'bid' | 'ask';
-export type Wall = { index: number; /** Highest bucket it stands in: more than `index` for a row saved taller than a bucket. */ high: number; price: number; side: WallSide; start: number; lastSeen: number; size: number; peak: number; /** Largest size as it is drawn, in step with the threshold. */ strength: number; status: WallStatus; touched: boolean; endedAt: number | null; last: number; eaten: number; removed: number; /** Times [from, to] it was outside the saved prices, between two times it was seen. */ unseen?: [number, number][] };
+export type Wall = { index: number; /** Highest bucket it stands in: more than `index` for a row saved taller than a bucket. */ high: number; price: number; side: WallSide; start: number; lastSeen: number; size: number; peak: number; /** Largest size as it is drawn, in step with the threshold. */ strength: number; status: WallStatus; touched: boolean; endedAt: number | null; last: number; eaten: number; removed: number; /** Times [from, to] nobody saw it, between two times it was seen: outside the saved prices, or no order book was kept. */ unseen?: [number, number][] };
 export type WallSettings = { on: boolean; percentile: number; minMs: number; fadeMs: number; showPulled: boolean; showBroken: boolean; look?: number };
 
 export const WALL_PERCENTILES = [0.5, 1, 2] as const; // top % of visible resting sizes
@@ -41,6 +41,8 @@ const PLAIN: WallView = { lift: 1, row: 0 };
 export const WALL_STEADY = 1.35;
 /** An order that leaves the prices the recording reaches is waited for this long; seen again, it is one wall with an unknown stretch. */
 export const UNSEEN_MAX_MS = 30 * 60000;
+/** With holes in the order book (a hidden tab keeps about one book a minute) an order must have been seen this often to be a wall. */
+export const LEAST_LOOKS = 5;
 const cellOf = (c: Column, i: number) => { const k = i - c.origin; return k >= 0 && k < c.data.length ? (c.data[k] ?? 0) : 0; };
 const strengthOf = (c: Column, view: WallView) => recordedLift(view.lift, c.rowStep, view.row);
 
@@ -79,22 +81,39 @@ type Live = Wall & { from: number; to: number; rows: number; depth: number; unse
 
 // Walk columns oldest → newest: confirm walls after minMs of continuous presence, then track Held / Pulled / Broken.
 export function detectWalls(cols: readonly Column[], bucket: number, lo: number, hi: number, s: WallSettings, now: number, view: WallView = PLAIN): { walls: Wall[]; threshold: number } {
-  const book = cols.filter(usable);
+  const book: Column[] = [], between = new Map<Column, [number, number]>();
+  let from0 = Infinity, to0 = -Infinity;
+  // Where no book was kept the price itself often was: how far it went tells which orders can't have stayed.
+  for (const c of cols) {
+    if (!usable(c)) { if (!c.empty) { const [a, b] = extremes(c); from0 = Math.min(from0, a); to0 = Math.max(to0, b); } continue; }
+    if (to0 > -Infinity) { between.set(c, [from0, to0]); from0 = Infinity; to0 = -Infinity; }
+    book.push(c);
+  }
   if (book.length < 2 || !(bucket > 0) || hi < lo) return { walls: [], threshold: 0 };
   const threshold = wallThreshold(book, lo, hi, s.percentile, view);
   if (!(threshold > 0)) return { walls: [], threshold: 0 };
   const diffs: number[] = [];
   for (let i = 1; i < Math.min(book.length, 60); i++) diffs.push(book[i]!.time - book[i - 1]!.time);
   const tol = Math.max(5000, percentile(diffs, 50) * 2.5), release = threshold * 0.5;
-  const candidates = new Map<number, { start: number; lastSeen: number; side: WallSide }>();
+  const candidates = new Map<number, { start: number; lastSeen: number; side: WallSide; looks: number; unseen?: [number, number][] }>();
   const live = new Set<Live>(), done: Wall[] = [];
   let prevTime = -Infinity, lastPrice = NaN, prevRows = 0;
   const finish = (w: Live, status: WallStatus, at: number) => { w.status = status; w.endedAt = at; live.delete(w); done.push(w); };
   // The recording ends or stops reaching it while the order was still there: how it ended isn't known.
   const lose = (w: Live) => finish(w, 'lost', w.lastSeen);
+  // A stretch nobody saw, joined to the one before when it was only glimpsed in between.
+  const missed = (w: { unseen?: [number, number][] }, from: number, to: number) => { const all = w.unseen ??= [], last = all.at(-1); if (last && from - last[1] <= tol) last[1] = to; else all.push([from, to]); };
   for (const c of book) {
     const t = c.time, q = rowBuckets(c, bucket), k = strengthOf(c, view), depthAt = (i: number) => savedDepth(c.cover, (i + .5) * bucket);
-    if (t - prevTime > tol) { candidates.clear(); for (const w of [...live]) lose(w); }
+    // After a hole in the book an order still there is the same one, unless the price went through it meanwhile.
+    const hole = t - prevTime > tol;
+    if (hole) {
+      const [fell, rose] = between.get(c) ?? [Infinity, -Infinity], long = t - prevTime > UNSEEN_MAX_MS;
+      const crossed = (side: WallSide, from: number, to: number) => side === 'bid' ? fell < from * bucket : rose > (to + 1) * bucket;
+      for (const w of [...live]) if (long || crossed(w.side, w.from, w.to)) lose(w); else w.unseenFrom ??= prevTime;
+      const half = prevRows >> 1;
+      for (const [i, cand] of [...candidates]) if (long || cand.lastSeen < prevTime || crossed(cand.side, i - half, i - half + Math.max(1, prevRows) - 1)) candidates.delete(i);
+    }
     prevTime = t;
     // Rows of another height (saved ones beside live ones): an order that was already waiting goes on in the row it is now in.
     if (prevRows && prevRows !== q) {
@@ -124,7 +143,7 @@ export function detectWalls(cols: readonly Column[], bucket: number, lo: number,
       const touching = traded && (w.side === 'bid' ? low <= highEdge : high >= lowEdge);
       if (touching) w.touched = true;
       if (there) {
-        if (w.unseenFrom !== null) { (w.unseen ??= []).push([w.lastSeen, t]); w.unseenFrom = null; }
+        if (w.unseenFrom !== null) { missed(w, w.lastSeen, t); w.unseenFrom = null; }
         if (w.rows !== q) { // from saved rows to live ones or back: the same order, its size read the other way
           w.rows = q; w.from = cell.from; w.to = cell.to; w.index = cell.index; w.high = cell.to; w.price = (cell.from + cell.to + 1) / 2 * bucket;
           w.last = w.peak = v; w.eaten = w.removed = 0;
@@ -155,11 +174,11 @@ export function detectWalls(cols: readonly Column[], bucket: number, lo: number,
       if (own.seen < threshold) continue;
       const side: WallSide = to < priceIndex ? 'bid' : 'ask';
       let cand = candidates.get(i);
-      if (cand && t - cand.lastSeen <= tol && cand.side === side) cand.lastSeen = t;
-      else { cand = { start: t, lastSeen: t, side }; candidates.set(i, cand); }
-      if (t - cand.start >= s.minMs) {
+      if (cand && (hole || t - cand.lastSeen <= tol) && cand.side === side) { if (t - cand.lastSeen > tol) missed(cand, cand.lastSeen, t); cand.lastSeen = t; cand.looks++; }
+      else { cand = { start: t, lastSeen: t, side, looks: 1 }; candidates.set(i, cand); }
+      if (t - cand.start >= s.minMs && cand.looks >= LEAST_LOOKS) {
         candidates.delete(i);
-        live.add({ index: i, high: to, price: (from + to + 1) / 2 * bucket, side, start: cand.start, lastSeen: t, size: own.size, peak: own.size, strength: own.seen, status: 'active', touched: false, endedAt: null, last: own.size, eaten: 0, removed: 0, from, to, rows: q, depth: depthAt(i), unseenFrom: null });
+        live.add({ index: i, high: to, price: (from + to + 1) / 2 * bucket, side, start: cand.start, lastSeen: t, size: own.size, peak: own.size, strength: own.seen, status: 'active', touched: false, endedAt: null, last: own.size, eaten: 0, removed: 0, from, to, rows: q, depth: depthAt(i), unseenFrom: null, ...cand.unseen ? { unseen: cand.unseen } : {} });
       }
     }
     for (const [i, cand] of candidates) if (t - cand.lastSeen > tol) candidates.delete(i);

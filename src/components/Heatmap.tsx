@@ -1,12 +1,12 @@
-import { useRecordedExchanges, useRecordedHeatmap } from '@/hooks/use-recorded-symbol';
+import { useRecordedExchanges, useRecordedHeatmap, useRecorderState } from '@/hooks/use-recorded-symbol';
 import { useEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react';
 import { Crosshair, History } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { heatColor, COLUMN_MS, type Column, type HeatTrade } from '@/lib/heatmap-data';
-import { LONG_WINDOWS, farthestWindow, heldColumns, loadRetentionStats, recordedOldestMs, retentionLine, setRecordedOldest, type RetentionStats, buildNavColumns, fillGaps, historyRange, loadPageOf, loadRecordedOf, loadRecorderStatus, pageEvery, pageSpanMs, peekPageOf, recordedEvery, snapshotsToColumns, thinColumns, type RecordedSnapshot, type RecorderStatus } from '@/lib/heatmap-recorded';
+import { LONG_WINDOWS, farthestWindow, heldColumns, loadRetentionStats, recordedOldestMs, retentionLine, setRecordedOldest, type RetentionStats, buildNavColumns, fillGaps, historyRange, HALF_WAIT_MS, loadRecordedPage, loadRecorderStatus, pageEvery, pageSpanMs, readPageOf, recordedEvery, snapshotsToColumns, thinColumns, type RecorderStatus } from '@/lib/heatmap-recorded';
 import { SPHERE_CELL_PX, SPHERE_MAX_R, bubbleNumber, gatherSpheres, joinSpheres, sphereRadius, sphereReference, type SphereTrade } from '@/lib/heatmap-bubbles';
-import { DEFAULT_PRO, HEATMAP_PRO_KEY, priceScale, restoreProSettings, scaleColumns, scaleDue, columnFlows, volumeBars, sessionProfile, replayAdvance, type BookScale, type ProSettings, type ColumnFlow } from '@/lib/heatmap-pro';
+import { DEFAULT_PRO, HEATMAP_PRO_KEY, heldPos, priceScale, restoreProSettings, scaleColumns, scaleDue, columnFlows, volumeBars, sessionProfile, replayAdvance, type BookScale, type ProSettings, type ColumnFlow } from '@/lib/heatmap-pro';
 import { candleBodyWidth, heatCandleSeconds, heatCandles, heldCandleSeconds } from '@/lib/heatmap-candles';
 import { MarkerEngine, type Marker } from '@/lib/heatmap-markers';
 import { AlertGate, DEFAULT_ALERTS, alertsKey, restoreAlerts, type AlertSettings } from '@/lib/heatmap-alerts';
@@ -21,10 +21,11 @@ import { HEATMAP_UNIT_KEY, restoreHeatmapUnit, type HeatmapUnit } from '@/lib/te
 import { MAX_DEPTH_SPAN_RATIO, bookDepthSpan, calibrateHeatmap, dropInsaneCalibration, getHeatmapEntry, persistHeatmaps, refineHeatmapRows, type HeatSource } from '@/lib/heatmap-store';
 import { orderBook, secondBook } from '@/lib/order-book';
 import { holdTradeSources, type HeldTrade, type TradeSource } from '@/lib/live-price';
+import { isBookPaused, subscribeRecorder } from '@/lib/recorder-api';
 import { ALONE_AFTER_MS, JOINED_EXCHANGES, joinsExchanges } from '@/lib/heatmap-exchange';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
 import { niceStep, depthRowSize } from '@/lib/tool-layout';
-import { FAR_REACH, farPriceView, keepPrice, SlotGrid, axisDragScale, earliestEnd, fitPriceView, followPriceView, holdsPrice, priceExtent, rowGrouping, showsMarket, slotSeconds, steadyPriceView, clampWindow, loadSpan, pinchStart, pinchZoom, liveZoom, wheelAct, wheelZoom, windowLabel, zoomedEnd, ZOOM_MAX, ZOOM_MAX_RECORDED, type Pinch, type PriceView } from '@/lib/heatmap-grid';
+import { FAR_REACH, farPriceView, keepPrice, SlotGrid, axisDragScale, earliestEnd, fitPriceView, followPriceView, holdsPrice, priceExtent, rowGrouping, showsMarket, slotSeconds, steadyPriceView, clampWindow, pinchStart, pinchZoom, liveZoom, wheelAct, wheelZoom, windowLabel, zoomedEnd, ZOOM_MAX, ZOOM_MAX_RECORDED, type Pinch, type PriceView } from '@/lib/heatmap-grid';
 import { HEAT_LOOK, clockStep, drawCandle, drawNoData, drawSphere } from '@/lib/heatmap-paint';
 import { toolDemoEnabled, demoHeatmap } from '@/lib/tool-demo';
 import { SOFT_BELOW_PX, OFF_SLOTS, RecordedDecodeCache, bookGaps, capBubbles, paintSlots, windowSlotCount } from '@/lib/heatmap-view';
@@ -33,6 +34,7 @@ import type { TradeBridge } from '@/components/LiveQuote';
 const AXIS_W = 72, AXIS_H = 26, COB_W = 100, SVP_W = 92;
 const BOOK_AHEAD = .24, BOOK_AHEAD_PHONE = .16; // share of the plot right of "now" that carries the current book on
 const ZOOM_SETTLE_MS = 250; // recorded pages are read once the zoom has rested this long
+const READS_AT_ONCE = 4, READ_AGAIN_MS = 5000, READ_AGAIN_MOST_MS = 300000;
 const WINDOWS = [5, 15, 30, 60] as const;
 const GROUPINGS = [1, 2, 5, 10] as const;
 
@@ -51,8 +53,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
   const recordedAny = useRecordedHeatmap(symbol), recordedList = useRecordedExchanges(symbol);
   // Gold is always both exchanges in one picture: order books, trades and recorded history. Nothing on screen names them.
   const both = joinsExchanges(symbol) && !toolDemoEnabled();
-  const recordedKey = both ? recordedList : 'binance', recordedPair = both ? recordedKey !== '' : recordedAny;
-  // Read while drawing, so an exchange whose recording fails drops out without starting the picture over.
+  const recordedKey = both ? recordedList : 'binance', recordedPair = recordedAny, recState = useRecorderState(symbol);
   const recordedFrom = useRef<TradeSource[]>([]); recordedFrom.current = recordedKey.split(',') as TradeSource[];
   const recordedChanged = useRef<(() => void) | null>(null);
   useEffect(() => { recordedChanged.current?.(); }, [recordedKey]);
@@ -70,22 +71,22 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
   const [recordedAvail, setRecordedAvail] = useState(false);
   const [recordedShown, setRecordedShown] = useState(false);
   const [status, setStatus] = useState<RecorderStatus | null>(null);
-  const [historyError, setHistoryError] = useState<string | null>(null);
   const [range, setRange] = useState<ReturnType<typeof historyRange>>(null);
   const historyText = range ? `History: ${new Date(range.from).toLocaleString()} – ${new Date(range.to).toLocaleString()}, ${range.count.toLocaleString()} snapshots` : 'History: —, 0 snapshots';
   const admin = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('admin') === '1';
   useEffect(() => {
     if (!admin || !recordedPair) return;
     let stopped = false;
-    const tick = () => { void loadRecorderStatus(symbol).then(value => { if (!stopped) setStatus(value); }).catch(error => { if (!stopped) setHistoryError(error instanceof Error ? error.message : String(error)); }); };
+    const tick = () => { void loadRecorderStatus(symbol).then(value => { if (!stopped) setStatus(value); }).catch(() => { /* the history line says when it does not answer */ }); };
     tick(); const t = setInterval(tick, 30000); return () => { stopped = true; clearInterval(t); };
   }, [admin, symbol, recordedPair]);
   const [retention, setRetention] = useState<RetentionStats | null>(null);
   useEffect(() => {
     if (!recordedPair || toolDemoEnabled()) return;
     let stopped = false;
-    const tick = () => { void loadRetentionStats(symbol).then(v => { if (stopped || !v) return; setRetention(v); setRecordedOldest(v.first ? Date.parse(v.first) : null, symbol); }).catch(() => { /* status line falls back to generic text */ }); };
-    tick(); const t = setInterval(tick, 300000); return () => { stopped = true; clearInterval(t); };
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => { void loadRetentionStats(symbol).then(v => { if (stopped) return; if (v) { setRetention(v); setRecordedOldest(v.first ? Date.parse(v.first) : null, symbol); } t = setTimeout(tick, 300000); }, () => { if (!stopped) t = setTimeout(tick, 20000); }); };
+    tick(); return () => { stopped = true; clearTimeout(t); };
   }, [symbol, recordedPair]);
   const [windowMin, setWindowMin] = useState<number>(HEATMAP_VIEW_DEFAULT.windowMin);
   const [grouping, setGrouping] = useState<number>(1);
@@ -194,8 +195,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     let wallList: Wall[] = [], wallThr = 0, wallKey = '', wallAt = 0, wallThrKey = '';
     view.current = { center: NaN, band: 0 };
     // Recorded history fills short gaps and extends long Binance BTCUSDT windows.
-    let recRows: RecordedSnapshot[] = [], recFor = 0, recFirst = Infinity, loading = false, recCheckedAt = 0, requestedWindow = 0;
-    let shortCols: Column[] = [], shortKey = '', shown = false, long = false, lastRangeKey = '', rangeAt = 0;
+    let shortCols: Column[] = [], shortKey = '', shown = false, lastRangeKey = '', rangeAt = 0;
     // logicalN slots of stepMsCur always span the whole window, so 30m on screen really is 30 minutes.
     let logicalN = 0, stepMsCur = 1000;
     // The window the wheel last zoomed to, and the candle time on screen: a wheel zoom keeps it, a window picked in Edit fits its own.
@@ -207,41 +207,49 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     const decodeCache = new RecordedDecodeCache(6000), DECODE_BUDGET = 400;
     // Recorded history is Binance BTCUSDT and loads whatever the live price source is.
     const recordedOn = () => !demo && recordedPair;
-    setRecordedAvail(recordedOn()); setRecordedShown(false); setHistoryError(null); setRange(null);
+    setRecordedAvail(recordedOn()); setRecordedShown(false); setRange(null);
     // ---- Time navigation state (paged recorded history + live buffer) ----
     let standIn: { cols: Column[]; step: number; of: string } = { cols: [], step: 0, of: '' };
     let navCols: Column[] = [], navKey = '', navAt = 0, lastRange = '';
-    let zoomedAt = 0, settle: ReturnType<typeof setTimeout> | undefined;
-    const navFailedAt = new Map<string, number>(), navPending = new Set<string>();
+    let loadingShown = false, zoomedAt = 0, settle: ReturnType<typeof setTimeout> | undefined;
+    const readAgain = new Map<string, { at: number; fails: number }>(), navPending = new Set<string>();
+    const later = new Set<ReturnType<typeof setTimeout>>();
+    const renew = () => { navKey = ''; shortKey = ''; dirty = true; schedule(); };
+    const renewIn = (ms: number) => { const t = setTimeout(() => { later.delete(t); renew(); }, ms); later.add(t); };
     nav.current = { end: null, pendingCenter: false }; setLive(true); setNavLoading(false);
     const navOn = () => nav.current.end !== null;
     const oldestMs = () => recordedOn() ? recordedOldestMs(Date.now(), symbol) : (buffer.columns[0]?.time ?? Date.now());
     const clampEnd = (end: number) => Math.min(Date.now(), Math.max(oldestMs() + 60000, end));
     const navStep = (w: number) => w <= 60 ? 1 : recordedEvery(w);
-    const requestPage = (every: number, p: number) => {
-      const k = `${every}:${p}`, wait = zoomedAt + ZOOM_SETTLE_MS - Date.now();
+    // One exchange's part of a page. A few reads at a time: the rest is asked for as those come in, newest first.
+    const requestPage = (every: number, p: number, x: TradeSource) => {
+      const k = `${every}:${p}:${x}`, wait = zoomedAt + ZOOM_SETTLE_MS - Date.now();
       // Still zooming: the steps passed on the way are not worth reading, what is on screen stands in for them.
-      if (wait > 0) { settle ??= setTimeout(() => { settle = undefined; navKey = ''; dirty = true; schedule(); }, wait); return; }
-      if (navPending.has(k) || Date.now() - (navFailedAt.get(k) ?? 0) < 10000) return;
-      navPending.add(k); setNavLoading(true);
-      void loadPageOf(recordedFrom.current, every, p, symbol).then(() => { if (stopped) return; navKey = ''; if (!peekPageOf(recordedFrom.current, every, p, Date.now(), symbol)) navFailedAt.set(k, Date.now()); setHistoryError(null); dirty = true; schedule(); })
-        .catch(error => { navFailedAt.set(k, Date.now()); if (!stopped) setHistoryError(error instanceof Error ? error.message : String(error)); })
-        .finally(() => { navPending.delete(k); if (!stopped && !navPending.size) setNavLoading(false); });
+      if (wait > 0) { settle ??= setTimeout(() => { settle = undefined; renew(); }, wait); return; }
+      if (navPending.has(k) || navPending.size >= READS_AT_ONCE || isBookPaused(symbol, x) || Date.now() < (readAgain.get(k)?.at ?? 0)) return;
+      navPending.add(k);
+      void loadRecordedPage(every, p, symbol, x).then(() => { readAgain.delete(k); if (both) renewIn(HALF_WAIT_MS + 10); }, () => {
+        const fails = (readAgain.get(k)?.fails ?? 0) + 1, ms = Math.min(READ_AGAIN_MOST_MS, READ_AGAIN_MS * 2 ** (fails - 1));
+        readAgain.set(k, { at: Date.now() + ms, fails }); if (!stopped) renewIn(ms + 10);
+      }).finally(() => { navPending.delete(k); if (!stopped) renew(); });
     };
     // Columns for [from, end) from the fixed recorded pages, decoding only rows inside the range (a few hundred per frame).
     const recordedRange = (w: number, from: number, end: number, budget: { left: number }): { cols: Column[]; complete: boolean; waiting: boolean } => {
       const every = pageEvery(w), span = pageSpanMs(every), out: Column[] = [], expand = w <= 60;
-      const first = Math.floor(from / span), last = Math.floor((end - 1) / span);
+      const first = Math.floor(from / span), last = Math.floor((end - 1) / span), parts: Column[][] = [], now = Date.now();
       let complete = true, waiting = false;
-      for (let p = first; p <= last; p++) {
-        const ck = `${every}:${p}:${buffer.bucket}:${expand ? 1 : 0}`;
-        let rows = peekPageOf(recordedFrom.current, every, p, Date.now(), symbol);
-        // An open page being refreshed keeps showing its previous rows until the new ones arrive.
-        if (!rows) { requestPage(every, p); rows = decodeCache.rowsOf(ck); if (!rows) { waiting = true; continue; } }
-        if (!decodeCache.collect(ck, rows, from, end, row => snapshotsToColumns([row], buffer.bucket, every, expand), budget, out)) complete = false;
+      // The newest page is read and drawn first; older ones follow behind it.
+      for (let p = last; p >= first; p--) {
+        const { rows, ask } = readPageOf(recordedFrom.current, every, p, now, symbol, x => isBookPaused(symbol, x));
+        for (const x of ask) requestPage(every, p, x);
+        const part: Column[] = []; parts.push(part);
+        if (!rows) { waiting = true; continue; }
+        if (!decodeCache.collect(`${every}:${p}:${buffer.bucket}:${expand ? 1 : 0}`, rows, from, end, row => snapshotsToColumns([row], buffer.bucket, every, expand), budget, part)) complete = false;
       }
+      for (const part of parts.reverse()) for (const c of part) out.push(c);
       // Prefetch the next older page so dragging back stays fast (a far zoom already has most of the recording).
-      if (every <= 5 && (first - 1) * span >= recordedOldestMs(Date.now(), symbol) && !peekPageOf(recordedFrom.current, every, first - 1, Date.now(), symbol)) requestPage(every, first - 1);
+      if (!waiting && !navPending.size && every <= 5 && first * span > recordedOldestMs(now, symbol)) for (const x of readPageOf(recordedFrom.current, every, first - 1, now, symbol).ask) requestPage(every, first - 1, x);
+      if (waiting !== loadingShown) { loadingShown = waiting; setNavLoading(waiting); }
       return { cols: out, complete, waiting };
     };
     // Paused views and long live windows: a time-linear grid of the whole window.
@@ -265,19 +273,6 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       if (nav.current.pendingCenter) { const lastCol = [...navCols].reverse().find(c => !c.empty && Number.isFinite(c.price)); if (lastCol) { view.current.center = lastCol.price; nav.current.pendingCenter = false; } }
       return navCols;
     };
-    const requestHistory = (w: number, before: number) => {
-      if (loading || (requestedWindow === w && Date.now() - recCheckedAt < 10000)) return;
-      loading = true; requestedWindow = w; recCheckedAt = Date.now();
-      void loadRecordedOf(recordedFrom.current, w, before, symbol).then(rows => {
-        if (stopped) return;
-        if (rows !== recRows) decodeCache.drop('short:');
-        recRows = rows; recFor = w; shortKey = '';
-        recFirst = rows.reduce((m, r) => { const t = Date.parse(r.ts); return Number.isFinite(t) ? Math.min(m, t) : m; }, Infinity);
-        if (!long && !navOn()) setRange(historyRange(rows)); setHistoryError(null); dirty = true; schedule();
-      }).catch(error => {
-        if (!stopped && !long) setHistoryError(error instanceof Error ? error.message : String(error));
-      }).finally(() => { loading = false; });
-    };
     // The columns on screen: the whole window joined into slots of at least one pixel.
     const windowColumns = (HW: number): readonly Column[] => {
       const w = controls.current.windowMin, step = slotSeconds(w, HW, navOn() || (w > 60 && recordedOn()) ? navStep(w) : 1), raw = rawColumns();
@@ -286,37 +281,33 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       const end = navOn() ? (nav.current.end ?? now) - 1 : last !== undefined && (demo || now - last < 3000) ? last : now;
       return grid.build(raw, Math.floor(end / stepMsCur), logicalN, stepMsCur, buffer.bucket);
     };
+    // The "History" line describes the recorded part of the time on screen, also back in time; a drag updates it now and then.
+    const describe = (cols: readonly Column[]) => {
+      if (Date.now() - rangeAt < 400) return;
+      let a = Infinity, b = -Infinity, n = 0;
+      for (const c of cols) if (c.recorded) { a = Math.min(a, c.time); b = Math.max(b, c.time); n++; }
+      const rk = n ? `${a}:${b}:${n}` : '-';
+      if (rk !== lastRangeKey) { lastRangeKey = rk; rangeAt = Date.now(); setRange(n ? { from: a, to: b, count: n } : null); }
+    };
     const rawColumns = (): readonly Column[] => {
       const w = controls.current.windowMin;
       if (navOn() || (w > 60 && recordedOn())) {
-        long = !navOn();
         const cols = navColumns();
         const hasRecorded = cols.some(c => c.recorded); if (shown !== hasRecorded) { shown = hasRecorded; setRecordedShown(shown); }
-        // The "History" line describes the recorded part of the time on screen, also back in time; a drag updates it now and then.
-        if (Date.now() - rangeAt >= 400) {
-          let a = Infinity, b = -Infinity, n = 0;
-          for (const c of cols) if (c.recorded) { a = Math.min(a, c.time); b = Math.max(b, c.time); n++; }
-          const rk = n ? `${a}:${b}:${n}` : '-';
-          if (rk !== lastRangeKey) { lastRangeKey = rk; rangeAt = Date.now(); setRange(n ? { from: a, to: b, count: n } : null); }
-        }
+        describe(cols);
         return cols;
       }
-      long = false; if (lastRangeKey) { lastRangeKey = ''; setRange(recFor ? historyRange(recRows) : null); }
       const build = windowSlotCount(w), liveCols = buffer.columns.slice(-(Math.min(w, 60) * 60 + 120));
       const liveOnly = () => { if (shown) { shown = false; setRecordedShown(false); } return liveCols; };
       if (!recordedOn()) return liveOnly();
       // Binance BTCUSDT: fill holes (tab hidden, chart view, other pair) with the recording, visible part only.
-      // What is loaded for a longer span also serves a shorter one, and a shorter one fills its part until the longer arrives.
-      const span = Math.max(recFor, loadSpan(w));
-      if (requestedWindow !== span || Date.now() - recCheckedAt >= 10000) requestHistory(span, Date.now());
-      if (!recFor) return liveOnly();
-      const now = Date.now();
-      const k = `${Math.floor(now / 1000)}:${buffer.bucket}:${recFor}:${recRows.length}:${build}:${liveCols.at(-1)?.time ?? 0}`;
+      const now = Date.now(), k = `${Math.floor(now / 1000)}:${buffer.bucket}:${build}:${liveCols.at(-1)?.time ?? 0}`;
       if (k === shortKey) return shortCols;
-      const fromMs = Math.max(now - w * 60000, now - (build + 2) * 1000), rec: Column[] = [];
+      const fromMs = Math.max(now - w * 60000, now - (build + 2) * 1000);
       decodeCache.beginPass();
-      const complete = decodeCache.collect(`short:${recFor}:${buffer.bucket}`, recRows, fromMs - 10000, now + 1000, row => snapshotsToColumns([row], buffer.bucket), { left: DECODE_BUDGET }, rec);
+      const { cols: rec, complete } = recordedRange(w, fromMs - 10000, now + 1000, { left: DECODE_BUDGET });
       const { cols, filled } = fillGaps(liveCols, rec, fromMs, now);
+      describe(rec);
       shortCols = cols; shortKey = complete ? k : '';
       if (!complete) moreWork = true;
       if (shown !== filled > 0) { shown = filled > 0; setRecordedShown(shown); }
@@ -462,10 +453,10 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       if ((!keep && scaleDue(scale, Date.now(), Boolean(scale && !scale.joined && cols.some(x => x.recorded)))) || cuts) scale = priceScale(cuts && scale ? { ...scale, books: 0, live: false } : scale, scaleColumns(cols, buffer.columns), c.grouping, c.pro.lowCut, c.pro.highCut, Date.now());
       lastCutKey = cutKey;
       const scaleLo = scale?.lo ?? 0, scaleHi = scale?.hi ?? 1;
-      const contrast = c.intensity, lift = scale?.lift ?? 1, drawn = { lift, row: buffer.bucket * c.grouping, bend: scale?.bend ?? 1 };
+      const contrast = c.intensity, lift = scale?.lift ?? 1, drawn = { lift, row: buffer.bucket * c.grouping, usual: scale?.usual ?? 0, liveUsual: scale?.liveUsual ?? 0 };
       // Every row is a clean flat band; with soft rows switched on, thin ones get a glow beside a large order.
       const soft = c.pro.soft && H / rows < SOFT_BELOW_PX;
-      const key = `${Boolean(scale)}:${top}:${rows}:${g}:${scaleLo}:${scaleHi}:${contrast}:${lift}:${drawn.bend}:${soft}:${c.pro.lowCut}:${c.pro.highCut}:${c.pro.minRow}:${c.pro.restSec}:${stepMs}:${buffer.bucket}`;
+      const key = `${Boolean(scale)}:${top}:${rows}:${g}:${scaleLo}:${scaleHi}:${contrast}:${lift}:${drawn.usual}:${drawn.liveUsual}:${soft}:${c.pro.lowCut}:${c.pro.highCut}:${c.pro.minRow}:${c.pro.restSec}:${stepMs}:${buffer.bucket}`;
       const rebuild = key !== cacheKey || off.height !== rows;
       if (off.height !== rows) off.height = rows;
       const firstTime = cols[0]?.time ?? 0;
@@ -756,7 +747,8 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       const lw = 120, lh = 6, lx = 12, ly = mobileRef.current && recordedOn() ? 44 : 38;
       // Dark plate: the size labels stay readable on any colour scheme.
       ctx.globalAlpha = .75; ctx.fillStyle = cBg; ctx.fillRect(lx - 5, ly - 15, lw + 10, lh + 19); ctx.globalAlpha = 1;
-      for (let i = 0; i < lw; i++) { const [r, gg, bb] = heatColor(i / (lw - 1), contrast); ctx.fillStyle = `rgb(${r},${gg},${bb})`; ctx.fillRect(lx + i, ly, 1, lh); }
+      const held = heldPos(drawn.liveUsual);
+      for (let i = 0; i < lw; i++) { const [r, gg, bb] = heatColor(held(i / (lw - 1)), contrast); ctx.fillStyle = `rgb(${r},${gg},${bb})`; ctx.fillRect(lx + i, ly, 1, lh); }
       ctx.fillStyle = cMuted; ctx.textAlign = 'left';
       if (scale) { ctx.fillText(compact(scaleLo), lx, ly - 3); ctx.textAlign = 'right'; ctx.fillText(`${compact(scaleHi)} USDT`, lx + lw, ly - 3); }
 
@@ -864,14 +856,14 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     // Phones redraw every 2 seconds to save battery; collection stays at one column per second.
     const pulse = setInterval(() => { if (mobileRef.current && ++pulses % 2) return; dirty = true; schedule(); }, COLUMN_MS);
     centerRef.current = () => { view.current = { center: NaN, band: 0 }; hand = null; dirty = true; schedule(); };
-    recordedChanged.current = () => { decodeCache.clear(); navFailedAt.clear(); navKey = ''; shortKey = ''; recFor = 0; requestedWindow = 0; dirty = true; schedule(); };
+    recordedChanged.current = () => { decodeCache.clear(); readAgain.clear(); renew(); };
+    const dropRecorder = subscribeRecorder(renew); // a reading that was left alone for a while may be asked again
     resetViewRef.current = () => {
       hand = null; view.current = { center: NaN, band: 0 };
       nav.current = { end: null, pendingCenter: false }; navKey = ''; shortKey = '';
       setLive(true); dirty = true; schedule();
     };
     redrawRef.current = () => { dirty = true; schedule(); };
-    if (recordedOn() && controls.current.windowMin <= 60) requestHistory(loadSpan(controls.current.windowMin), Date.now());
     schedule();
 
     const goTo = (end: number) => { if (hand) hand = { follow: true }; nav.current.end = clampEnd(end); nav.current.pendingCenter = true; navKey = ''; setLive(false); dirty = true; schedule(); };
@@ -1103,7 +1095,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
 
     return () => {
       stopped = true;
-      clearInterval(timer); clearInterval(pulse); clearInterval(persistTimer); clearTimeout(settle); cancelAnimationFrame(frame);
+      clearInterval(timer); clearInterval(pulse); clearInterval(persistTimer); clearTimeout(settle); for (const t of later) clearTimeout(t); dropRecorder(); cancelAnimationFrame(frame);
       document.removeEventListener('visibilitychange', onVisibility); resizeObs.disconnect();
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('pointerdown', onDown);
@@ -1120,10 +1112,13 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
   const center = () => centerRef.current?.();
   const control = 'text-t-muted hover:bg-t-border/50 hover:text-t-text';
   useEffect(() => { if (!recordedPair && windowMin > 60) setWindowMin(60); else if (windowMin > 240) { const most = farthestWindow(Date.now(), symbol, 240); if (windowMin > most) setWindowMin(most); } }, [symbol, windowMin, recordedPair]);
-  const retentionText = recordedAvail ? (retention ? retentionLine(retention) : 'History kept: loading…') : 'History kept: 60 minutes (this browser)';
+  const retentionText = recordedAvail ? (retention ? retentionLine(retention) : 'History kept: loading…') : recState === 'waiting' ? 'History kept: connecting…' : 'History kept: 60 minutes (this browser)';
+  // Recorded history that is not there says why, on phones too; the live picture goes on either way.
+  const recNotice = toolDemoEnabled() ? null : recState === 'signin' ? 'Recorded history: please sign in again to see it. Live data goes on.' : recState === 'failing' ? 'Recorded history is not answering, trying again. Live data goes on.' : null;
+  const recLoading = !toolDemoEnabled() && (navLoading || recState === 'waiting');
   const liveButton = (cls: string) => <Button size="sm" onClick={() => navApi.current?.goLive()} className={`${cls} bg-t-accent text-t-bg hover:bg-t-accent/90`} aria-label="Return to live">Live ▶</Button>;
   // The Edit menu changes these through the published bridge; the heatmap screen no longer shows option rows.
-  const recordedNote = !recordedAvail && !toolDemoEnabled() && !recordedPair;
+  const recordedNote = !recordedAvail && !toolDemoEnabled() && !recordedPair && recState !== 'waiting';
   useEffect(() => {
     heatmapUi.publish({
       intensity, setIntensity, windowMin, setWindowMin, windows: [...WINDOWS, ...(recordedAvail ? LONG_WINDOWS : [])], grouping, setGrouping, groupings: GROUPINGS,
@@ -1146,7 +1141,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       <Button variant="ghost" size="sm" onClick={center} className={`h-6 px-2 text-xs ${control}`} title="Center on the current price"><Crosshair className="size-3" />Center</Button>
       {replayButton('h-6 px-2 text-xs', 'size-3')}
       {!live && liveButton('h-6 px-2 text-xs')}
-      <span className="basis-full text-[10px] text-t-muted tabular-nums"><span data-testid="history-kept">{retentionText}</span>{!recordedAvail && !toolDemoEnabled() && !recordedPair && <> · <span data-testid="recorded-only">Live history only</span></>}{recordedAvail && <> · <span data-testid="history-range">{historyText}</span></>}</span>
+      <span className="basis-full text-[10px] text-t-muted tabular-nums"><span data-testid="history-kept">{retentionText}</span>{recordedNote && <> · <span data-testid="recorded-only">Live history only</span></>}{recordedAvail && <> · <span data-testid="history-range">{historyText}</span></>}</span>
     </div>
     </>}
     {replayOn && <ReplayBar mobile={mobile} replayRef={replayRef} api={replayApi} minTime={recordedAvail ? recordedOldestMs(Date.now(), symbol) : Date.now() - collected * 1000} onExit={() => { replayApi.current?.exit(); setReplayOn(false); }} />}
@@ -1155,10 +1150,10 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       {toolDemoEnabled() && <span className="demo-watermark">DEMO DATA</span>}
       <canvas ref={canvasRef} className="block size-full touch-none" aria-label={`${symbol} order book heatmap`} />
       <span ref={rangeRef} data-testid="heatmap-range" className={`pointer-events-none absolute ${mobile && recordedShown ? admin ? 'top-10' : 'top-7' : 'top-2'} text-[10px] tabular-nums text-t-muted`} style={{ right: layoutBox.right }} />
-      {navLoading && <span role="status" className="pointer-events-none absolute top-7 left-1/2 -translate-x-1/2 rounded bg-t-panel/95 px-2 py-0.5 text-[10px] mobile:text-xs text-t-muted">Loading history…</span>}
+      {recLoading && !recNotice && <span role="status" className="pointer-events-none absolute top-7 left-1/2 -translate-x-1/2 rounded bg-t-panel/95 px-2 py-0.5 text-[10px] mobile:text-xs text-t-muted">{recordedShown ? 'Loading older history…' : 'Loading recorded history…'}</span>}
       <div ref={tooltipRef} data-testid="heatmap-tooltip" className="pointer-events-none absolute z-10 hidden rounded border border-t-border bg-t-panel/95 px-2 py-1 text-[10px] tabular-nums text-t-text" />
       {!toolDemoEnabled() && !recordedShown && collected < 60 && <span role="status" className="pointer-events-none absolute bottom-2 left-3 text-[10px] mobile:text-xs text-t-muted">● Collecting data… {(collected / 60).toFixed(1)} min</span>}
-      {historyError && <span role="alert" className="pointer-events-none absolute bottom-8 left-3 right-3 rounded bg-t-panel/95 px-2 py-1 text-xs text-t-warning">History could not load: {historyError}</span>}
+      {recNotice && <span role="status" data-testid="history-notice" className="pointer-events-none absolute bottom-8 left-3 max-w-[calc(100%-5rem)] rounded bg-t-panel/95 px-2 py-1 text-xs text-t-warning">{recNotice}</span>}
       {recordedShown && <span data-testid="recorded-label" className="pointer-events-none absolute top-2 left-3 text-[10px] mobile:text-xs text-t-muted">Recorded history</span>}
       {admin && <span data-testid="recorder-status" className="pointer-events-none absolute top-6 left-3 text-[10px] text-t-muted tabular-nums">{status ? `Recorder: last ${status.last ? new Date(status.last).toLocaleTimeString('en-US', { hour12: false }) : '—'} · ${status.lastHour}/h · gaps>15s ${status.gaps} (max ${Math.round(status.maxGapSec)}s) · ${status.lastSource ?? '—'}` : 'Recorder: …'}</span>}
       {priceOnlyFrom !== null && !recordedShown && <span data-testid="price-only-label" className="pointer-events-none absolute text-[10px] mobile:text-xs text-t-muted" style={{ left: 12, top: 50 }}>Price and trades only.{priceOnlyFrom > 0 ? ` Order book colors start at ${new Date(priceOnlyFrom).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false })}` : ''}</span>}

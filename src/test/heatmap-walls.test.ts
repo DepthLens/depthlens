@@ -43,4 +43,25 @@ describe('heatmap wall lines', () => {
     expect(restoreWallSettings('nonsense')).toEqual(DEFAULT_WALLS);
     expect(restoreWallSettings(JSON.stringify({ percentile: 7 })).percentile).toBe(1);
   });
+  // A hidden tab keeps about one book a minute, and leaves whole stretches with none (user's live chart, Dec 30).
+  it('goes on over a stretch without an order book, which is marked as not seen', () => {
+    const walls = run([...seconds(200, t => col(t, 100.5, { 90: 500 })), ...seconds(60, t => col(t + 800, 100.5, { 90: 500 }))]);
+    expect(walls).toHaveLength(1);
+    expect(walls[0]).toMatchObject({ index: 90, status: 'active', start: 0, unseen: [[199000, 800000]] });
+  });
+  it('finds a wall in one book a minute, never seen in between', () => {
+    const each = (n: number) => run([...seconds(61, t => col(t, 100.5, { 90: 500 })), ...seconds(n, t => col(120 + t * 60, 100.5, { 90: 500, 110: 500 }))]).filter(w => w.index === 110);
+    expect(each(20)).toHaveLength(1); expect(each(20)[0]).toMatchObject({ status: 'active', start: 120000, unseen: [[120000, 1260000]] });
+    expect(each(4)).toHaveLength(0); // seen four times says too little
+  });
+  it('gone after the stretch: nobody saw how it ended', () => {
+    const walls = run([...seconds(200, t => col(t, 100.5, { 90: 500 })), ...seconds(60, t => col(t + 800, 100.5, { 110: 500 }))]);
+    expect(walls).toHaveLength(1); expect(walls[0]).toMatchObject({ index: 90, status: 'lost', endedAt: 199000 });
+  });
+  it('is not joined over half an hour without a book, nor when the price went through it meanwhile', () => {
+    const before = seconds(200, t => col(t, 100.5, { 90: 500 })), after = (from: number) => seconds(200, t => col(t + from, 100.5, { 90: 500 }));
+    expect(run([...before, ...after(2100)]).map(w => w.status)).toEqual(['lost', 'active']);
+    const through = { ...col(400, 100.5, {}, 88, 101), data: new Float32Array(0), priceOnly: true } as Column;
+    expect(run([...before, through, ...after(800)]).map(w => w.status)).toEqual(['lost', 'active']);
+  });
 });

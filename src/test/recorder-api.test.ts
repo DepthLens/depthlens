@@ -7,7 +7,7 @@ const H = 3600000, T = Math.floor((Date.now() - 86400000) / (6 * H)) * 6 * H;
 let calls: { url: URL; init: RequestInit | undefined }[];
 let token = 'test-access-token';
 beforeEach(() => {
-  vi.resetModules(); vi.clearAllMocks(); token = 'test-access-token'; calls = [];
+  vi.resetModules(); vi.clearAllMocks(); localStorage.clear(); token = 'test-access-token'; calls = [];
   vi.stubEnv('VITE_RECORDER_URL', URL_BASE);
   auth.getSession.mockImplementation(async () => ({ data: { session: { access_token: token, user: { id: 'reader' } } }, error: null }));
   auth.onAuthStateChange.mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } });
@@ -20,6 +20,7 @@ beforeEach(() => {
     return new Response(JSON.stringify(body), { status: 200 });
   }));
 });
+const after = async (ms: number, run: () => Promise<unknown>) => { const real = Date.now, at = real() + ms; Date.now = () => at; try { await run(); } finally { Date.now = real; } };
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 describe('recorder transport and pair discovery', () => {
   it('discovers pairs once and sends a fresh bearer token on every request', async () => {
@@ -45,12 +46,52 @@ describe('recorder transport and pair discovery', () => {
     await api.recorderRead('heatmap', 'XAUUSDT'); await api.recorderRead('status', 'XAUUSDT');
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
-  it('a recorder that stops answering leaves the heatmap pair live-only, without retries', async () => {
+  it('a recorder that stops answering is left alone for a while, not dropped until a reload', async () => {
     const api = await import('@/lib/recorder-api');
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ pairs: [], heatmap: ['XAUUSDT'] })))); await api.ensureRecordedPairs();
     const down = vi.fn().mockRejectedValue(new Error('offline')); vi.stubGlobal('fetch', down);
     for (let i = 0; i < 3; i++) await expect(api.recorderRead('heatmap', 'XAUUSDT')).rejects.toThrow('unavailable');
-    expect(down).toHaveBeenCalledTimes(1); expect(api.isRecordedHeatmap('XAUUSDT')).toBe(false);
+    expect(down).toHaveBeenCalledTimes(1);
+    expect(api.isRecordedHeatmap('XAUUSDT')).toBe(true); expect(api.isBookPaused('XAUUSDT', 'binance')).toBe(true); expect(api.recorderState('XAUUSDT')).toBe('failing');
+    const up = vi.fn(async () => new Response('[]')); vi.stubGlobal('fetch', up);
+    await after(4000, async () => { await expect(api.recorderRead('heatmap', 'XAUUSDT')).rejects.toThrow('unavailable'); expect(up).not.toHaveBeenCalled(); });
+    await after(6000, async () => expect(await api.recorderRead('heatmap', 'XAUUSDT')).toEqual([]));
+    expect(api.recorderState('XAUUSDT')).toBe('ok'); expect(api.isBookPaused('XAUUSDT', 'binance')).toBe(false);
+  });
+  it('a failing pair list, state line or tool never takes the heatmap off, and the list is asked for again', async () => {
+    let broken = ['pairs', 'status', 'cvd'];
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => { const path = new URL(String(input)).pathname.split('/').at(-1)!; asked.push(path);
+      if (broken.includes(path)) return new Response('{}', { status: 502 });
+      return new Response(JSON.stringify(path === 'pairs' ? { pairs: [], tools: ['XAUUSDT'], heatmap: ['XAUUSDT'], exchanges: { XAUUSDT: ['binance', 'bybit'] } } : [])); }));
+    const api = await import('@/lib/recorder-api');
+    expect(api.recorderState('XAUUSDT')).toBe('waiting');
+    await api.ensureRecordedPairs(); await api.ensureRecordedPairs();
+    expect(asked).toEqual(['pairs']); expect(api.recorderState('XAUUSDT')).toBe('failing'); expect(api.recorderState('BTCUSDT')).toBe('none');
+    broken = ['status', 'cvd'];
+    await after(6000, () => api.ensureRecordedPairs());
+    expect(api.recorderState('XAUUSDT')).toBe('ok');
+    await expect(api.recorderRead('status', 'XAUUSDT')).rejects.toThrow('unavailable'); await expect(api.recorderRead('cvd', 'XAUUSDT')).rejects.toThrow('unavailable');
+    expect(api.recorderState('XAUUSDT')).toBe('ok'); expect(api.isRecordedTool('XAUUSDT', 'footprint')).toBe(true); expect(api.isRecordedTool('XAUUSDT', 'cvd')).toBe(false);
+    for (const exchange of ['binance', 'bybit']) expect(await api.recorderRead('heatmap', 'XAUUSDT', { exchange })).toEqual([]);
+  });
+  it('a refused login says sign in, and so does a visitor without one', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })));
+    const api = await import('@/lib/recorder-api'); await api.ensureRecordedPairs();
+    expect(api.recorderState('XAUUSDT')).toBe('signin');
+    vi.resetModules(); auth.getSession.mockResolvedValue({ data: { session: null }, error: null });
+    const out = await import('@/lib/recorder-api'); await out.ensureRecordedPairs();
+    expect(out.recorderState('XAUUSDT')).toBe('signin'); expect(out.recorderState('BTCUSDT')).toBe('none');
+  });
+  it('the next page load starts on the recording without waiting for the pair list', async () => {
+    localStorage.setItem('depthlens:recorder-pairs:reader', JSON.stringify({ pairs: [], heatmap: ['XAUUSDT'] }));
+    const asked: string[] = []; let list: (r: Response) => void = () => {};
+    vi.stubGlobal('fetch', vi.fn((input: string | URL) => { const path = new URL(String(input)).pathname.split('/').at(-1)!; asked.push(path); return path === 'pairs' ? new Promise<Response>(r => { list = r; }) : Promise.resolve(new Response('[]')); }));
+    const api = await import('@/lib/recorder-api');
+    expect(await api.recorderRead('heatmap', 'XAUUSDT')).toEqual([]); expect(asked.sort()).toEqual(['heatmap', 'pairs']);
+    const fresh = JSON.stringify({ pairs: [], heatmap: ['XAUUSDT', 'PAXGUSDT'] }); list(new Response(fresh));
+    await vi.waitFor(() => expect(api.isRecordedHeatmap('PAXGUSDT')).toBe(true));
+    expect(localStorage.getItem('depthlens:recorder-pairs:reader')).toBe(fresh);
   });
   it('gold footprint asks its own reading for the start, so a missing reader turns it live-only at once', async () => {
     const asked: string[] = [];
@@ -93,22 +134,22 @@ describe('recorder transport and pair discovery', () => {
     expect(tail.trades.map(t => t.size)).toEqual([1, 2, 4, 7]); expect(tail.start).toBeLessThanOrEqual(now - 79000);
     live('binance', '3', now + 5, 3); expect(store.recordedTail('binance', 'XAUUSDT').trades.at(-1)!.size).toBe(3); stop();
   });
-  it('Bybit history is offered only when the service names it, and its failure leaves Binance history on', async () => {
+  it('Bybit history is offered only when the service names it, and its failure pauses only itself', async () => {
     const api = await import('@/lib/recorder-api');
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ pairs: [], heatmap: ['XAUUSDT', 'PAXGUSDT'], exchanges: { XAUUSDT: ['binance', 'bybit'] } })))); await api.ensureRecordedPairs();
     expect(['XAUUSDT', 'PAXGUSDT', 'BTCUSDT'].map(api.recordedHeatmapExchanges)).toEqual(['binance,bybit', 'binance', '']);
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline'))); await expect(api.recorderRead('heatmap', 'XAUUSDT', { exchange: 'bybit' })).rejects.toThrow('unavailable');
-    expect(api.recordedHeatmapExchanges('XAUUSDT')).toBe('binance');
+    expect(api.isBookPaused('XAUUSDT', 'bybit')).toBe(true); expect(api.isBookPaused('XAUUSDT', 'binance')).toBe(false); expect(api.recorderState('XAUUSDT')).toBe('ok');
     const up = vi.fn().mockResolvedValue(new Response('[]')); vi.stubGlobal('fetch', up);
     await expect(api.recorderRead('heatmap', 'XAUUSDT', { exchange: 'bybit' })).rejects.toThrow('unavailable'); expect(up).not.toHaveBeenCalled();
     expect(await api.recorderRead('heatmap', 'XAUUSDT')).toEqual([]);
   });
-  it('Binance history failing leaves Bybit history on; with both gone the heatmap is live only', async () => {
+  it('Binance history failing leaves Bybit history on; with both failing the screen says so', async () => {
     const api = await import('@/lib/recorder-api');
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ pairs: [], heatmap: ['XAUUSDT'], exchanges: { XAUUSDT: ['binance', 'bybit'] } })))); await api.ensureRecordedPairs();
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
-    await expect(api.recorderRead('heatmap', 'XAUUSDT')).rejects.toThrow('unavailable'); expect(api.recordedHeatmapExchanges('XAUUSDT')).toBe('bybit'); expect(api.isRecordedHeatmap('XAUUSDT')).toBe(true);
-    await expect(api.recorderRead('heatmap', 'XAUUSDT', { exchange: 'bybit' })).rejects.toThrow('unavailable'); expect(api.recordedHeatmapExchanges('XAUUSDT')).toBe('');
+    await expect(api.recorderRead('heatmap', 'XAUUSDT')).rejects.toThrow('unavailable'); expect(api.isBookPaused('XAUUSDT', 'binance')).toBe(true); expect(api.isBookPaused('XAUUSDT', 'bybit')).toBe(false); expect(api.recorderState('XAUUSDT')).toBe('ok');
+    await expect(api.recorderRead('heatmap', 'XAUUSDT', { exchange: 'bybit' })).rejects.toThrow('unavailable'); expect(api.recorderState('XAUUSDT')).toBe('failing'); expect(api.recordedHeatmapExchanges('XAUUSDT')).toBe('binance,bybit');
   });
   it('signed-out visitors make no API requests', async () => {
     auth.getSession.mockResolvedValue({ data: { session: null }, error: null });
@@ -121,13 +162,13 @@ describe('recorder transport and pair discovery', () => {
     await api.ensureRecordedPairs(); await expect(api.recorderRead('profile', 'BTCUSDT')).rejects.toThrow('unavailable');
     expect(calls).toHaveLength(0);
   });
-  it('an unreachable discovery endpoint is attempted once, never in a retry loop', async () => {
+  it('an unreachable discovery endpoint is attempted once per pause, never in a retry loop', async () => {
     const fetcher = vi.fn().mockRejectedValue(new Error('offline')); vi.stubGlobal('fetch', fetcher);
     const api = await import('@/lib/recorder-api');
     for (let i = 0; i < 10; i++) await api.ensureRecordedPairs();
     expect(fetcher).toHaveBeenCalledTimes(1); expect(api.isRecordedSymbol('BTCUSDT')).toBe(false);
   });
-  it('a history error disables that pair without breaking other pairs or retrying', async () => {
+  it('a history error pauses that pair without breaking other pairs or retrying at once', async () => {
     const api = await import('@/lib/recorder-api'); await api.ensureRecordedPairs();
     const fetcher = vi.fn().mockResolvedValue(new Response('{}', { status: 502 })); vi.stubGlobal('fetch', fetcher);
     for (let i = 0; i < 10; i++) await expect(api.recorderRead('cvd', 'BTCUSDT')).rejects.toThrow('unavailable');
@@ -163,8 +204,8 @@ describe('four readers across multiple recorded pairs', () => {
   it.each(recordedPairs)('%s loads all tools with unchanged page/bin parameters', async symbol => {
     const heat = await import('@/lib/heatmap-recorded'), fp = await import('@/lib/footprint-recorded'), cvd = await import('@/lib/cvd-recorded'), vp = await import('@/lib/volume-profile-recorded');
     const value = recordedPairs.indexOf(symbol) + 1;
-    await heat.loadRecordedPage(5, Math.floor(T / 5000000), symbol);
-    expect(heat.peekRecordedPage(5, Math.floor(T / 5000000), Date.now(), symbol)?.[0]?.mid).toBe(value * 100);
+    await heat.loadRecordedPage(5, Math.floor(T / 1800000), symbol);
+    expect(heat.peekRecordedPage(5, Math.floor(T / 1800000), Date.now(), symbol)?.[0]?.mid).toBe(value * 100);
     const footprint = await fp.loadPage(.1, 5, T / H, symbol);
     expect(footprint.minutes.get(T)?.[0]?.[1]).toBe(value);
     const delta = await cvd.loadCvdPage(T / (6 * H), symbol);
@@ -177,11 +218,11 @@ describe('four readers across multiple recorded pairs', () => {
     const c = calls.find(c => c.url.pathname.endsWith('/cvd'))?.url;
     expect(Number(c?.searchParams.get('to')) - Number(c?.searchParams.get('from'))).toBe(6 * H);
     const h = calls.find(c => c.url.pathname.endsWith('/heatmap'))?.url;
-    expect(h?.searchParams.get('limit')).toBe('1000'); expect(h?.searchParams.get('offset')).toBe('0');
+    expect(h?.searchParams.get('limit')).toBe('360'); expect(h?.searchParams.get('offset')).toBe('0');
   });
   it('all page caches and profile trade tails stay isolated across pair switches', async () => {
     const heat = await import('@/lib/heatmap-recorded'), fp = await import('@/lib/footprint-recorded'), cvd = await import('@/lib/cvd-recorded'), vp = await import('@/lib/volume-profile-recorded');
-    const hi = Math.floor(T / 5000000);
+    const hi = Math.floor(T / 1800000);
     for (const symbol of recordedPairs) { await heat.loadRecordedPage(5, hi, symbol); await fp.loadPage(.1, 5, T / H, symbol); await cvd.loadCvdPage(T / (6 * H), symbol); }
     for (const [i, symbol] of recordedPairs.entries()) {
       expect(heat.peekRecordedPage(5, hi, Date.now(), symbol)?.[0]?.mid).toBe((i + 1) * 100);

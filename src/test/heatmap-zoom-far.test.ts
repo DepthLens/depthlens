@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { FARTHEST_MIN, buildNavColumns, farthestWindow, fillGaps, heldColumns, recordedEvery, setRecordedOldest, snapshotToColumn, sparseBooks } from '@/lib/heatmap-recorded';
 import { ROWS, heatColor, type Column } from '@/lib/heatmap-data';
 import { farPriceView, keepPrice, windowLabel } from '@/lib/heatmap-grid';
-import { heatPos, priceScale, recordedLift } from '@/lib/heatmap-pro';
+import { heatPos, heldPos, priceScale, recordedLift } from '@/lib/heatmap-pro';
 
 const B = .1, NOW = 1_790_000_000_000, MID = 3558;
 const rnd = (n: number) => { let x = (Math.imul(n | 0, 374761393) + 668265263) | 0; x = Math.imul(x ^ (x >>> 13), 1274126177); x ^= x >>> 16; return (x >>> 0) / 4294967296; };
@@ -39,13 +39,13 @@ describe('the colours of an uneven book', () => {
   const s = priceScale(null, cols, 1, 5, 97, NOW)!;
   const share = (c: Column, test: (rgb: [number, number, number]) => boolean) => {
     const lift = recordedLift(s.lift, c.rowStep, B); let n = 0, hit = 0;
-    for (const v of c.data) if (v > 0) { const x = v * lift, bent = c.rowStep && x < s.hi ? s.hi * (x / s.hi) ** (s.bend ?? 1) : x; n++; if (test(heatColor(heatPos(bent, s.lo, s.hi), 1))) hit++; }
+    for (const v of c.data) if (v > 0) { n++; if (test(heatColor(heldPos(c.rowStep ? s.usual : s.liveUsual)(heatPos(v * lift, s.lo, s.hi)), 1))) hit++; }
     return hit / n;
   };
   const red = ([r, g]: number[]) => r! > 120 && g! < 60, dark = ([r, , b]: number[]) => r! < 60 && b! < 175;
   it('only a few rows are red, live and recorded', () => { for (const c of [cols[0]!, cols.at(-1)!]) { expect(share(c, red)).toBeGreaterThan(0); expect(share(c, red)).toBeLessThan(.08); } });
   it('at least three quarters stay blue or black, live and recorded', () => { for (const c of [cols[0]!, cols.at(-1)!]) expect(share(c, dark)).toBeGreaterThan(.75); });
-  it('the largest saved order keeps the colour of the largest live one', () => { expect(s.bend).toBeGreaterThanOrEqual(1); expect(heatPos(s.hi, s.lo, s.hi)).toBe(1); });
+  it('the largest saved order keeps the colour of the largest live one', () => { expect(heldPos(s.usual)(heatPos(s.hi, s.lo, s.hi))).toBe(1); });
 });
 
 describe('zooming out past four hours', () => {
