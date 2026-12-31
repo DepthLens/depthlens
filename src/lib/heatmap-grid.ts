@@ -133,6 +133,7 @@ export function rowGrouping(band: number, bucket: number, height: number, picked
 
 export type PriceView = { center: number; band: number };
 export const FIT_FILL = .62; // the price movement fills about this much of the height
+export const FIT_LEAST_ROWS = 44; // of the recording's rows, so they stay lines and never become blocks
 export const FIT_MIN_PCT = .0011; // never closer than this share of the price, so quiet minutes stay calm
 
 /** Highest and lowest price on screen, including the wicks of history candles. */
@@ -143,10 +144,11 @@ export function priceExtent(cols: readonly Column[]): { lo: number; hi: number }
   return hi >= lo ? { lo, hi } : null;
 }
 
-/** The range the automatic fit wants: price movement in the middle, far walls left to zooming out or dragging. */
-export function fitPriceView(extent: { lo: number; hi: number }, price: number, bucket: number, depthSpan: number): PriceView {
+/** The range the automatic fit wants: price movement in the middle, far walls left to zooming out or dragging. `floor`: never
+ *  less than this much price. */
+export function fitPriceView(extent: { lo: number; hi: number }, price: number, bucket: number, depthSpan: number, floor = 0): PriceView {
   const lo = Math.min(extent.lo, price), hi = Math.max(extent.hi, price);
-  const least = Math.max(price * FIT_MIN_PCT, bucket * 40), most = Math.max(least, depthSpan * 1.15);
+  const least = Math.max(price * FIT_MIN_PCT, bucket * 40, floor), most = Math.max(least, depthSpan * 1.15);
   const band = Math.max(least, Math.min(Math.max(most, (hi - lo) * 1.15), (hi - lo) / FIT_FILL));
   return { center: (lo + hi) / 2, band };
 }

@@ -16,6 +16,7 @@ import { heatmapUi } from '@/lib/heatmap-ui';
 import { HEATMAP_VIEW_DEFAULT } from '@/lib/edit-panel';
 import { RestFilter } from '@/lib/heatmap-rest';
 import { SteadyRows, savedDepth } from '@/lib/heatmap-saved';
+import { OnePicture, oneScale, rowsOfPicture } from '@/lib/heatmap-one';
 import { DEFAULT_WALLS, HEATMAP_WALLS_KEY, WALL_STATUS_LABEL, eatenText, wallEaten, detectWalls, restoreWallSettings, wallAge, wallAlpha, wallThreshold, wallWidth, type Wall, type WallSettings } from '@/lib/heatmap-walls';
 import { HEATMAP_UNIT_KEY, restoreHeatmapUnit, type HeatmapUnit } from '@/lib/terminal-state';
 import { MAX_DEPTH_SPAN_RATIO, bookDepthSpan, calibrateHeatmap, dropInsaneCalibration, getHeatmapEntry, persistHeatmaps, refineHeatmapRows, type HeatSource } from '@/lib/heatmap-store';
@@ -25,7 +26,7 @@ import { isBookPaused, subscribeRecorder } from '@/lib/recorder-api';
 import { ALONE_AFTER_MS, JOINED_EXCHANGES, joinsExchanges } from '@/lib/heatmap-exchange';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
 import { niceStep, depthRowSize } from '@/lib/tool-layout';
-import { SlotGrid, axisDragScale, earliestEnd, fitPriceView, followPriceView, holdsPrice, panView, priceExtent, rowGrouping, showsMarket, slotSeconds, steadyPriceView, pinchStart, pinchZoom, wheelAct, wheelShare, windowLabel, zoomView, ZOOM_MAX_RECORDED, ZOOM_MIN, type Pinch, type PriceView, type TimeView } from '@/lib/heatmap-grid';
+import { SlotGrid, axisDragScale, earliestEnd, FIT_LEAST_ROWS, fitPriceView, followPriceView, holdsPrice, panView, priceExtent, rowGrouping, showsMarket, slotSeconds, steadyPriceView, pinchStart, pinchZoom, wheelAct, wheelShare, windowLabel, zoomView, ZOOM_MAX_RECORDED, ZOOM_MIN, type Pinch, type PriceView, type TimeView } from '@/lib/heatmap-grid';
 import { HEAT_LOOK, clockStep, drawCandle, drawNoData, drawSphere } from '@/lib/heatmap-paint';
 import { toolDemoEnabled, demoHeatmap } from '@/lib/tool-demo';
 import { SOFT_BELOW_PX, OFF_SLOTS, RecordedDecodeCache, bookGaps, capBubbles, paintSlots, windowSlotCount } from '@/lib/heatmap-view';
@@ -175,7 +176,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     let lastCutKey = '', scale: BookScale | null = null, cacheKey = "", sphereRef = 0, sphereKey = '';
     // What each offscreen slot currently shows, so only new or changed visible columns are painted.
     const paintedTimes = new Float64Array(OFF_SLOTS).fill(NaN), paintedKind = new Uint8Array(OFF_SLOTS), paintedData: (Float32Array | null)[] = new Array(OFF_SLOTS).fill(null);
-    let lastDraw: { cols: readonly Column[]; colW: number; x0: number; top: number; rows: number; g: number } = { cols: [], colW: 1, x0: 0, top: 0, rows: 0, g: 1 }, moreWork = false;
+    let lastDraw: { cols: readonly Column[]; /** The columns as drawn. */ pic: readonly Column[]; /** Buckets per drawn row of the recording. */ tall: number; colW: number; x0: number; top: number; rows: number; g: number } = { cols: [], pic: [], tall: 1, colW: 1, x0: 0, top: 0, rows: 0, g: 1 }, moreWork = false;
     let pinch: { from: Pinch; time: TimeView; view: PriceView; x: number; y: number } | null = null; // two fingers on the chart
     let dragging = false, shownNow = NaN; // the last price of the time on screen
     const layout = { W: 0, HW: 0, least: 0, H: 0, panelsH: 0, ladderW: 0 };
@@ -190,7 +191,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     let stopped = false, hidden = document.hidden, frame = 0, dirty = true;
     let bubbleHits: { x: number; y: number; radius: number; price: number; time: number; trade: HeatTrade }[] = [];
     // Wall lines are re-detected at most once per second (or on a settings change), never per frame.
-    const steady = new SteadyRows();
+    const steady = new SteadyRows(), one = new OnePicture();
     const rest = new RestFilter(); let restCols: readonly Column[] = [], restKey = '';
     let wallList: Wall[] = [], wallThr = 0, wallKey = '', wallAt = 0, wallThrKey = '';
     view.current = { center: NaN, band: 0 };
@@ -416,6 +417,8 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       moreWork = false;
       const cols = windowColumns(HW);
       const price = fixture ? demoPrice : priceNow() ?? cols.at(-1)?.price ?? NaN;
+      // A pair with a recording is one picture: live books are drawn in the recording's rows, with one colour range for both.
+      const tall = !demo && (both || recordedPair) ? rowsOfPicture(cols, buffer.bucket, price) : 1, joined = tall > 1;
       // Auto-fit follows the price movement on screen, live or back in time; far walls are a zoom away. A range set by hand keeps
       // its height and moves on only when the price of the time shown leaves it, so going back never ends beside the market.
       if (loadingShown && Date.now() < fitMost) fitUntil = Math.max(fitUntil, Date.now() + 800);
@@ -423,7 +426,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       const shownPrice = navOn() ? [...cols].reverse().find(x => !x.empty && !x.gap && Number.isFinite(x.price))?.price ?? NaN : price;
       shownNow = shownPrice;
       if (Number.isFinite(shownPrice)) {
-        const area = extent ?? { lo: shownPrice, hi: shownPrice }, fit = () => fitPriceView(area, shownPrice, buffer.bucket, span);
+        const area = extent ?? { lo: shownPrice, hi: shownPrice }, fit = () => fitPriceView(area, shownPrice, buffer.bucket, span, joined ? tall * buffer.bucket * FIT_LEAST_ROWS : 0);
         if (fresh) view.current = fit();
         // A stretch still being decoded has only part of its prices; the range waits for the rest.
         else if (moreWork) { /* keep the range */ }
@@ -442,17 +445,18 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       const top = Math.ceil((center + band / 2)/bs)*bs;
       const N = cols.length;
 
+      const pic = one.same(cols, buffer.bucket, tall);
       // The first row lies just below `top`, so it holds the bucket that ends there.
       const topIdx0 = Math.round(top / buffer.bucket) - 1, stepMs = stepMsCur;
       // Sample a bounded histogram every five seconds, never on animation frames; no range (and no colour) before the first book.
       // Neither the rows on screen nor how many are joined into one matter to it, so a price zoom changes no colour.
-      const cutKey = `${c.pro.lowCut}:${c.pro.highCut}:${c.grouping}:${buffer.bucket}`, cuts = cutKey !== lastCutKey;
+      const cutKey = `${c.pro.lowCut}:${c.pro.highCut}:${c.grouping}:${buffer.bucket}:${tall}`, cuts = cutKey !== lastCutKey;
       // Back in time the live picture's range stays, also while only a last piece of the live book is on screen.
       const keep = navOn() && Boolean(scale?.live && scale.joined);
-      if ((!keep && scaleDue(scale, Date.now(), Boolean(scale && !scale.joined && cols.some(x => x.recorded)))) || cuts) scale = priceScale(cuts && scale ? { ...scale, books: 0, live: false } : scale, scaleColumns(cols, buffer.columns), c.grouping, c.pro.lowCut, c.pro.highCut, Date.now());
+      if ((!keep && scaleDue(scale, Date.now(), Boolean(scale && !scale.joined && cols.some(x => x.recorded)))) || cuts) scale = joined ? oneScale(cuts ? null : scale, pic, buffer.columns, tall, buffer.bucket, c.pro.lowCut, c.pro.highCut, Date.now()) : priceScale(cuts && scale ? { ...scale, books: 0, live: false } : scale, scaleColumns(cols, buffer.columns), c.grouping, c.pro.lowCut, c.pro.highCut, Date.now());
       lastCutKey = cutKey;
       const scaleLo = scale?.lo ?? 0, scaleHi = scale?.hi ?? 1;
-      const contrast = c.intensity, lift = scale?.lift ?? 1, drawn = { lift, row: buffer.bucket * c.grouping, usual: scale?.usual ?? 0, liveUsual: scale?.liveUsual ?? 0 };
+      const contrast = c.intensity, lift = scale?.lift ?? 1, drawn = { lift, row: buffer.bucket * (joined ? 1 : c.grouping), usual: scale?.usual ?? 0, liveUsual: scale?.liveUsual ?? 0 };
       // Every row is a clean flat band; with soft rows switched on, thin ones get a glow beside a large order.
       const soft = c.pro.soft && H / rows < SOFT_BELOW_PX;
       const key = `${Boolean(scale)}:${top}:${rows}:${g}:${scaleLo}:${scaleHi}:${contrast}:${lift}:${drawn.usual}:${drawn.liveUsual}:${soft}:${c.pro.lowCut}:${c.pro.highCut}:${c.pro.minRow}:${c.pro.restSec}:${stepMs}:${buffer.bucket}`;
@@ -463,21 +467,21 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       const colW = HW / Math.max(1, logicalN), x0 = HW - N * colW, firstVis = 0;
       // Order filter (off by default): the picture keeps only what stayed on the book; everything else reads the full columns.
       const rk = `${c.pro.restSec}:${stepMs}:${N}:${firstTime}:${cols.at(-1)?.time ?? 0}:${buffer.bucket}:${navOn()}`;
-      if (rk !== restKey || moreWork) { restKey = rk; restCols = rest.apply(cols, c.pro.restSec * 1000, stepMs); }
-      // A recorded order that only wavers in size is one even line; hover, walls and the ladder read what was saved.
-      const shownCols = steady.apply(c.pro.restSec ? restCols : cols, buffer.bucket);
+      if (rk !== restKey || moreWork) { restKey = rk; restCols = rest.apply(pic, c.pro.restSec * 1000, stepMs); }
+      // An order that only wavers in size is one even line; hover, walls and the ladder read the sizes themselves.
+      const even = steady.apply(c.pro.restSec ? restCols : pic, buffer.bucket), shownCols = joined ? one.join(even, buffer.bucket) : even;
       // Paint only visible columns that are new or changed since the slot was last painted, in batched blits.
       const todo: { slot: number; col: Column }[] = [];
       for (let ci = firstVis; ci < N; ci++) {
         const col = shownCols[ci]; if (!col) continue;
-        const slot = slotOf(col), kind = (col.gap ? 1 : 0) | (col.priceOnly ? 2 : 0) | (col.empty ? 4 : 0), data = col.empty ? null : col.data;
+        const slot = slotOf(col), kind = (col.gap ? 1 : 0) | (col.priceOnly ? 2 : 0) | (col.empty ? 4 : 0), data = col.empty ? null : col.dim ?? col.data;
         if (paintedTimes[slot] === col.time && paintedKind[slot] === kind && paintedData[slot] === data) continue;
         paintedTimes[slot] = col.time; paintedKind[slot] = kind; paintedData[slot] = data;
         todo.push({ slot, col });
       }
-      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, contrast, scale ? c.pro.minRow : Infinity, soft, drawn, c.grouping);
+      paintSlots(offCtx, todo, rows, topIdx0, g, scaleLo, scaleHi, contrast, scale ? c.pro.minRow : Infinity, soft, drawn, joined ? 1 : c.grouping);
       cacheKey = key;
-      lastDraw = { cols, colW, x0, top, rows, g };
+      lastDraw = { cols, pic: shownCols, tall, colW, x0, top, rows, g };
       ctx.imageSmoothingEnabled = false; offCtx.imageSmoothingEnabled = false;
       // Slots are neighbours in the texture too, so the whole history is one or two blits with no seams.
       if (cols[0]) { const s0 = slotOf(cols[0]), a = Math.min(N, OFF_SLOTS - s0); ctx.drawImage(off, s0, 0, a, rows, x0, 0, a * colW, H); if (N > a) ctx.drawImage(off, 0, 0, N - a, rows, x0 + a * colW, 0, (N - a) * colW, H); }
@@ -511,7 +515,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
         const midIdx = Math.floor((top - band / 2) / buffer.bucket), half = Math.min(600, Math.ceil(band / buffer.bucket));
         const wk = `${JSON.stringify(ws)}:${buffer.bucket}:${navOn()}:${demo}`, tk = `${ws.percentile}:${buffer.bucket}:${c.grouping}`;
         if (wk !== wallKey || Date.now() - wallAt >= 1000) {
-          const r = detectWalls(cols, buffer.bucket, midIdx - half, midIdx + half, ws, nowT, { ...drawn, back: navOn(), threshold: tk === wallThrKey ? wallThr : 0 });
+          const r = detectWalls(pic, buffer.bucket, midIdx - half, midIdx + half, ws, nowT, { ...drawn, back: navOn(), threshold: tk === wallThrKey ? wallThr : 0 });
           wallThrKey = tk; wallList = r.walls; wallThr = r.threshold; wallKey = wk; wallAt = Date.now();
         }
         ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
@@ -556,8 +560,8 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
         if (Date.now() - markerAt >= 1000) {
           markerAt = Date.now();
           const midIdx = Math.floor((top - band / 2) / buffer.bucket), half = Math.min(600, Math.ceil(band / buffer.bucket));
-          const thr = ws.on || alertWalls ? wallThr : wallThreshold(cols, midIdx - half, midIdx + half, 1, drawn);
-          markerEngine.process(navOn() ? cols : cols.slice(0, -1), buffer.bucket, thr, want, stepMs, drawn); // the slot still filling waits
+          const thr = ws.on || alertWalls ? wallThr : wallThreshold(pic, midIdx - half, midIdx + half, 1, drawn);
+          markerEngine.process(navOn() ? pic : pic.slice(0, -1), buffer.bucket, thr, want, stepMs, drawn); // the slot still filling waits
         }
         ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip(); ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
         const t0 = cols[0]?.time ?? 0, t1 = cols.at(-1)?.time ?? 0;
@@ -1038,14 +1042,16 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
         tip.textContent = `${new Date(hit.time).toISOString().replace('T', ' ').replace('Z', ' UTC')}\nPrice ${priceText}\nAggressive Buy ${bubbleNumber(buy)} ${unit === 'USDT' ? 'USDT' : symbol.replace(/USDT$/, '')}\nAggressive Sell ${bubbleNumber(sell)} ${unit === 'USDT' ? 'USDT' : symbol.replace(/USDT$/, '')}\nTrades: ${hit.trade.count ?? 'unavailable'}`;
         return;
       }
-      const { cols, colW, x0, top, rows, g } = lastDraw;
+      const { cols, pic, tall, colW, x0, top, rows, g: drawnRows } = lastDraw;
       const ci = Math.floor((clientX - rect.left - x0) / colW);
       const r = Math.floor(((clientY - rect.top) / H) * rows);
+      // On a picture in the recording's rows the whole row under the pointer is read, however small the pieces it is drawn in.
+      const g = Math.ceil(drawnRows / tall) * tall;
       // Right of "now" the cell shows the book as it stands.
       const ahead = !navOn() && clientX - rect.left > (layout.HW || W);
       const col = ahead ? [...cols].reverse().find(x => !x.gap && !x.empty && !x.priceOnly) : cols[ci];
       if (!col || clientX - rect.left > W || clientY - rect.top > H || r < 0 || r >= rows) { tip.style.display = 'none'; return; }
-      const rowTop = Math.round(top / buffer.bucket) - 1 - r * g;
+      const rowAt = Math.round(top / buffer.bucket) - 1 - r * drawnRows, rowTop = tall > 1 ? Math.floor((rowAt - drawnRows + 1) / tall) * tall + g - 1 : rowAt;
       const v = col.gap ? 0 : buffer.groupedCell(col, rowTop, g);
       // Its share of everything resting on the same side at that moment, within the recorded depth.
       let sideSum = 0; const ownPrice = Math.floor(col.price / buffer.bucket), below = rowTop < ownPrice;
@@ -1054,11 +1060,16 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       // Past the last order the book holds nothing is known, which is not the same as nobody waiting there.
       const beyond = !v && !col.gap && !col.data.some((x, k) => x > 0 && (below ? col.origin + k <= rowTop : col.origin + k >= rowTop));
       const cellPrice = (rowTop - g + 1) * buffer.bucket;
+      // What the picture adds to the saved book, and where only the live one reaches.
+      const seen = tall > 1 && !ahead ? pic[ci] : undefined, bridged = Boolean(seen?.dim && seen.cover && buffer.groupedCell(seen, rowTop, g) > v * 1.0001), edge = Boolean(seen?.dim && !seen.cover && (seen.dim[rowTop - g + 1 - seen.origin] ?? 1) < 1);
+      // The exact price inside a live row where most of it waits.
+      let at = -1, most = 0; if (tall > 1 && v > 0 && !col.rowStep) for (let i = rowTop - g + 1; i <= rowTop; i++) { const x = buffer.groupedCell(col, i, 1); if (x > most) { most = x; at = i; } }
+      const exact = at >= 0 && most < v * .999 ? ` · most at ${specRef.current ? formatPrice(at * buffer.bucket, specRef.current) : (at * buffer.bucket).toFixed(2)} (${compact(most)})` : '';
       tip.style.display = 'block';
       tip.style.left = `${Math.max(4, Math.min(clientX - rect.left + 12, W - 190))}px`;
       tip.style.top = `${Math.max(4, clientY - rect.top - 12)}px`;
       const when = stamp(col.time, true);
-      tip.textContent = col.empty ? `${when} · No data recorded` : `${specRef.current ? formatPrice(cellPrice, specRef.current) : cellPrice.toFixed(2)} · ${when} · ${col.gap ? 'gap' : beyond ? 'the order book has no data this far from price' : `resting ${compact(v)} USDT${share >= .1 ? ` · ${share.toFixed(1)}% of ${below ? 'bids' : 'asks'}` : ''}${savedDepth(col.cover, (rowTop - (g - 1) / 2 + .5) * buffer.bucket) < Infinity ? ' · part of the book was not saved this far' : ''}`}`;
+      tip.textContent = col.empty ? `${when} · No data recorded` : `${specRef.current ? formatPrice(cellPrice, specRef.current) : cellPrice.toFixed(2)} · ${when} · ${col.gap ? 'gap' : bridged ? 'not saved here · the same order was here before and after' : beyond ? 'the order book has no data this far from price' : `resting ${compact(v)} USDT${share >= .1 ? ` · ${share.toFixed(1)}% of ${below ? 'bids' : 'asks'}` : ''}${exact}${edge ? ' · live only, the history does not reach this far' : ''}${savedDepth(col.cover, (rowTop - (g - 1) / 2 + .5) * buffer.bucket) < Infinity ? ' · part of the book was not saved this far' : ''}`}`;
     };
     const onUp = (e: PointerEvent) => {
       const tap = dragging && !axis && e.pointerType === 'touch';

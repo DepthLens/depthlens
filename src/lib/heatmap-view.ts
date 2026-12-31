@@ -59,12 +59,14 @@ export function fillColumn(px: Uint8ClampedArray, width: number, x: number, col:
     }
     tones[r + 2] = value > 0 && value >= least ? held(heatPos(value * lift, lo, hi)) : 0;
   }
-  const alpha = col.priceOnly ? 0 : col.gap ? 70 : 255;
+  const alpha = col.priceOnly ? 0 : col.gap ? 70 : 255, dim = col.dim;
+  // A row holding several buckets is as strong as the strongest one with an order in it.
+  const dimOf = (r: number) => { let most = 0; const from = topIdx - r * g - col.origin; for (let k = 0; k < g; k++) { const i = from - k; if (i >= 0 && i < n && data[i]! > 0 && dim![i]! > most) most = dim![i]!; } return most || 1; };
   for (let r = 0; r < rows; r++) {
     const own = tones[r + 2]!, up = tones[r + 1]!, down = tones[r + 3]!;
     const t = soft ? Math.max(own, Math.max(up, down) * SOFT_NEAR, Math.max(tones[r]!, tones[r + 4]!) * SOFT_FAR, Math.min(up, down) * SOFT_BETWEEN) : own;
     const li = Math.round(t * (LUT_SIZE - 1)) * 3, o = (r * width + x) * 4;
-    px[o] = table[li]!; px[o + 1] = table[li + 1]!; px[o + 2] = table[li + 2]!; px[o + 3] = t > 0 ? alpha : 0;
+    px[o] = table[li]!; px[o + 1] = table[li + 1]!; px[o + 2] = table[li + 2]!; px[o + 3] = t > 0 ? dim ? Math.round(alpha * dimOf(r)) : alpha : 0;
   }
 }
 
