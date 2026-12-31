@@ -165,7 +165,7 @@ export function steadyPriceView(current: PriceView, wanted: PriceView, extent: {
 export const wheelAct = (sx: number, sy: number, shift: boolean, ctrl: boolean, overPlot: boolean): 'move' | 'price' | 'zoom' =>
   shift || Math.abs(sx) > Math.abs(sy) ? 'move' : ctrl || !overPlot ? 'price' : 'zoom';
 
-export const ZOOM_MIN = 2, ZOOM_MAX_RECORDED = 240; // minutes on screen: the closest look, and how far out every pair goes (with recorded history all of it)
+export const ZOOM_MIN = 1, ZOOM_MAX_RECORDED = 240; // minutes on screen: the closest look, and how far out every pair goes (with recorded history all of it)
 /** How much of the time on screen is left after a wheel turn: about a tenth per notch as on the candle chart, less for the small
  *  steps of a touchpad. The same turns back lead to the same picture. */
 export const wheelShare = (dy: number): number => Math.exp(Math.max(-1, Math.min(1, dy / 100)) * .1);
@@ -202,7 +202,7 @@ export function pinchZoom(from: Pinch, dx: number, dy: number): { from: Pinch; t
 export function windowLabel(windowMin: number): string {
   const m = Math.round(windowMin), h = Math.floor(m / 60);
   if (h >= 24) { const d = Math.floor(h / 24); return h % 24 ? `${d}d ${h % 24}h` : `${d}d`; }
-  return m <= 60 ? `${m}m` : m % 60 ? `${h}h ${m % 60}m` : `${h}h`;
+  return m < 60 ? `${m}m` : m % 60 ? `${h}h ${m % 60}m` : `${h}h`;
 }
 /** Dragging the price axis from `from` to `to` (px from the top): how much the price range grows, by the candle chart's own rule. */
 export function axisDragScale(from: number, to: number, height: number): number {

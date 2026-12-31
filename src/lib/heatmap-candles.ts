@@ -2,38 +2,20 @@
 // heatmap's own columns (one per second, or recorded steps) become OHLC candles. No sockets, no canvas, no React.
 import type { Column, HistoryBar } from './heatmap-data';
 
-/** Intervals offered in Edit, in seconds. 0 = Auto (the smallest one that still has room for a body). */
-export const HEAT_CANDLE_SECS = [0, 5, 15, 30, 60, 300] as const;
-const STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400];
-export const CANDLE_MIN_PX = 13; // narrower than this and neighbouring bodies touch
+/** Candle times offered above the heatmap, in seconds: 1m to 4h. They have nothing to do with how much time is on screen. */
+export const HEAT_CANDLE_SECS = [60, 300, 900, 1800, 3600, 14400] as const;
+export const CANDLE_MIN_PX = 3; // thinner than this and a candle is not a candle any more
 export const CANDLE_MAX_BODY = 17; // wide intervals keep a slim body so the heatmap stays visible beside it
-const MIN_COLS = 3; // a candle needs a few columns for a real open, high, low and close
 
 /** `first`/`last` are the column indexes it covers, so it is drawn on the same grid as the heatmap cells. */
 export type HeatCandle = { start: number; first: number; last: number; open: number; high: number; low: number; close: number };
 
-export const candleLabel = (sec: number) => sec <= 0 ? 'Auto' : sec < 60 ? `${sec}s` : sec < 3600 ? `${sec / 60}m` : `${sec / 3600}h`;
+export const candleLabel = (sec: number) => sec < 60 ? `${sec}s` : sec < 3600 ? `${sec / 60}m` : `${sec / 3600}h`;
 
-/** The interval actually drawn: the picked one, or the next one up that the zoom and the data can carry. */
-export function candleSeconds(picked: number, colW: number, stepMs: number): number {
-  const pxPerSec = colW / (stepMs / 1000), minData = stepMs / 1000 * MIN_COLS;
-  const fits = (s: number) => s >= minData && s * pxPerSec >= (picked > 0 ? 4 : CANDLE_MIN_PX);
-  if (picked > 0 && fits(picked)) return picked;
-  return STEPS.find(s => s >= picked && fits(s)) ?? STEPS[STEPS.length - 1]!;
-}
-
-/** Auto keeps a candle about as wide as a chart's own; while exchange minutes are on screen nothing shorter than a minute is real. */
-export const CANDLE_PITCH_PX = 8;
-export function heatCandleSeconds(picked: number, colW: number, stepMs: number, history: boolean): number {
-  const pxPerSec = colW / (stepMs / 1000), least = Math.max(stepMs / 1000 * MIN_COLS, history ? 60 : 0);
-  const room = picked > 0 ? 3 : CANDLE_PITCH_PX;
-  return STEPS.find(s => s >= Math.max(picked, least) && s * pxPerSec >= room) ?? STEPS[STEPS.length - 1]!;
-}
-
-/** While the wheel zooms, a candle keeps its time and only gets wider or narrower, until it is too thin to read or finer ones fit well. */
-export function heldCandleSeconds(held: number, wanted: number, colW: number, stepMs: number, history: boolean): number {
-  const wide = held * colW / (stepMs / 1000), least = Math.max(stepMs / 1000 * MIN_COLS, history ? 60 : 0);
-  return held >= Math.max(1, least) && wide >= 5 && wide <= 40 ? held : wanted;
+/** The candle time that is drawn: the picked one wherever it has room, else the next one up that has. */
+export function heatCandleSeconds(picked: number, colW: number, stepMs: number): number {
+  const step = stepMs / 1000, pxPerSec = colW / step;
+  return HEAT_CANDLE_SECS.find(s => s >= Math.max(picked, step) && s * pxPerSec >= CANDLE_MIN_PX) ?? HEAT_CANDLE_SECS[HEAT_CANDLE_SECS.length - 1]!;
 }
 
 /** OHLC from the per-second prices and the executed trade prices. Gaps and empty slots never invent a price. */
@@ -65,3 +47,10 @@ export function heatCandles(cols: readonly Column[], from: number, seconds: numb
 
 /** Body width in px: most of the time it covers, never wider than CANDLE_MAX_BODY (the forming candle starts thin). */
 export const candleBodyWidth = (px: number) => Math.max(3, Math.min(CANDLE_MAX_BODY, Math.round(px * .62)));
+
+const WIDE_PX = 40;
+/** Where a candle stands: in the middle of its time. A wide one (1h or 4h close up) stands in the middle of its part on screen,
+ *  or the one still open, and one larger than the whole picture, would never be seen. */
+export function candleCentre(start: number, wide: number, width: number): number {
+  return wide <= WIDE_PX ? start + wide / 2 : (Math.max(0, start) + Math.min(width, start + wide)) / 2;
+}

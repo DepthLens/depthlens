@@ -14,7 +14,7 @@ export type ProSettings = {
 /** Raised when the heatmap's standard look changes, so a browser that saved the older look gets the new one once. */
 export const HEATMAP_LOOK = 4;
 export const DEFAULT_PRO: ProSettings = {
-  look: HEATMAP_LOOK, contrast: 1, soft: false, candles: true, candleSec: 0,
+  look: HEATMAP_LOOK, contrast: 1, soft: false, candles: true, candleSec: 60,
   lowCut: 5, highCut: 97, minRow: 0, restSec: 0, autoFit: true,
   ladder: true, svp: true, tape: false, tapeMin: 0, tapeBig: 100000,
   volume: true, cvd: false, imbalance: false, panelH: 150, cvdSession: true, imbPct: 0.1,

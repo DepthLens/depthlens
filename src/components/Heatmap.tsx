@@ -3,11 +3,13 @@ import { useEffect, useRef, useState, type CSSProperties, type MutableRefObject 
 import { Crosshair, History } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { GlideRow } from '@/components/ui/glide-row';
 import { heatColor, COLUMN_MS, type Column, type HeatTrade } from '@/lib/heatmap-data';
-import { LONG_WINDOWS, farthestWindow, heldColumns, loadRetentionStats, recordedOldestMs, retentionLine, setRecordedOldest, type RetentionStats, buildNavColumns, fillGaps, historyRange, HALF_WAIT_MS, loadRecordedPage, loadRecorderStatus, pageEvery, pageSpanMs, readPageOf, recordedEvery, snapshotsToColumns, thinColumns, type RecorderStatus } from '@/lib/heatmap-recorded';
+import { farthestWindow, heldColumns, loadRetentionStats, recordedOldestMs, retentionLine, setRecordedOldest, type RetentionStats, buildNavColumns, fillGaps, historyRange, HALF_WAIT_MS, loadRecordedPage, loadRecorderStatus, pageEvery, pageSpanMs, readPageOf, recordedEvery, snapshotsToColumns, thinColumns, type RecorderStatus } from '@/lib/heatmap-recorded';
 import { SPHERE_CELL_PX, SPHERE_MAX_R, bubbleNumber, gatherSpheres, joinSpheres, sphereRadius, sphereReference, type SphereTrade } from '@/lib/heatmap-bubbles';
 import { DEFAULT_PRO, HEATMAP_PRO_KEY, heldPos, priceScale, restoreProSettings, scaleColumns, scaleDue, columnFlows, volumeBars, sessionProfile, replayAdvance, type BookScale, type ProSettings, type ColumnFlow } from '@/lib/heatmap-pro';
-import { candleBodyWidth, heatCandleSeconds, heatCandles, heldCandleSeconds } from '@/lib/heatmap-candles';
+import { HEAT_CANDLE_SECS, candleBodyWidth, candleCentre, candleLabel, heatCandleSeconds, heatCandles } from '@/lib/heatmap-candles';
+import { HeatKlines, trueCandle } from '@/lib/heatmap-klines';
 import { MarkerEngine, type Marker } from '@/lib/heatmap-markers';
 import { AlertGate, DEFAULT_ALERTS, alertsKey, restoreAlerts, type AlertSettings } from '@/lib/heatmap-alerts';
 import { heatTape } from '@/lib/heatmap-tape';
@@ -36,7 +38,7 @@ const AXIS_W = 72, AXIS_H = 26, COB_W = 100, SVP_W = 92;
 const BOOK_AHEAD = .24, BOOK_AHEAD_PHONE = .16; // share of the plot right of "now" that carries the current book on
 const ZOOM_SETTLE_MS = 250; // recorded pages are read once the zoom has rested this long
 const READS_AT_ONCE = 4, READ_AGAIN_MS = 5000, READ_AGAIN_MOST_MS = 300000;
-const WINDOWS = [5, 15, 30, 60] as const;
+const WINDOWS = [1, 5, 15, 30, 60, 240] as const; // minutes on screen offered above the heatmap; the candles have their own times
 const GROUPINGS = [1, 2, 5, 10] as const;
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -91,6 +93,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
   }, [symbol, recordedPair]);
   const [windowMin, setWindowMin] = useState<number>(HEATMAP_VIEW_DEFAULT.windowMin);
   const [grouping, setGrouping] = useState<number>(1);
+  const [drawnSec, setDrawnSec] = useState<number>(DEFAULT_PRO.candleSec); // the candle time that has room, when the picked one has not
   const [minBubble, setMinBubble] = useState(10000);
   const [bubblesOn, setBubblesOn] = useState(true);
   const [bubbleUnit, setBubbleUnit] = useState<HeatmapUnit>('USDT');
@@ -199,8 +202,8 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     let shortCols: Column[] = [], shortKey = '', shown = false, lastRangeKey = '', rangeAt = 0;
     // logicalN slots of stepMsCur always span the whole window, so 30m on screen really is 30 minutes.
     let logicalN = 0, stepMsCur = 1000;
-    // The window the wheel last zoomed to, and the candle time on screen: a wheel zoom keeps it, a window picked in Edit fits its own.
-    let wheelWindow = 0, shownBarSec = 0;
+    let wheelWindow = 0, drawnSecRef = 0; // the window the wheel last zoomed to, and the candle time on screen
+    const klines = demo ? null : new HeatKlines(symbol, () => { dirty = true; schedule(); });
     // Where the present stands once a zoom or a drag has moved it from its usual place, as a share of the plot; and how long the
     // price range keeps fitting itself after one (longer while history for it is being read, `fitMost` at the latest).
     let nowAt = 0, fitUntil = 0, fitMost = 0;
@@ -604,9 +607,9 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       Object.assign(canvas.dataset, { walls: String(wallLabels.length), wallStatuses: wallLabels.map(l => l.text.split(' · ')[2]?.replace(/^[\d.]+% away$/, 'Active') ?? 'Active').join(',') });
       const axis = timeView();
       Object.assign(canvas.dataset, { time: `${axis.span.toFixed(2)}:${(axis.now / W).toFixed(4)}`, rows: String(rows), bucket: String(buffer.bucket), depthSpan: String(depthSpan), columnWidth: String(colW), demo: String(demo), normalizationAt: String(scale?.at ?? 0), scale: scale ? `${Math.round(scaleLo)}:${Math.round(scaleHi)}` : '' });
-      const history = cols.some(col => col.bar && col.priceOnly);
-      const picked = c.pro.candles ? c.pro.candleSec : 0, fitSec = heatCandleSeconds(picked, colW, stepMs, history), barSec = !picked && c.windowMin === wheelWindow ? heldCandleSeconds(shownBarSec, fitSec, colW, stepMs, history) : fitSec, candleSec = c.pro.candles ? barSec : 0;
-      shownBarSec = barSec;
+      // The candles keep the time the trader picked, whatever part of the day is on screen; volume bars go with them.
+      const barSec = heatCandleSeconds(c.pro.candleSec, colW, stepMs), candleSec = c.pro.candles ? barSec : 0;
+      if (barSec !== drawnSecRef) { drawnSecRef = barSec; setDrawnSec(barSec); }
       ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
       // Traded volume along the bottom edge: green when buyers led, red when sellers led.
       if (c.pro.volume) {
@@ -661,8 +664,10 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       }
       // Candles last, on top of heat and spheres.
       let candleCount = 0;
-      if (candleSec) for (const k of heatCandles(cols, 0, candleSec)) {
-        const wide = candleSec * 1000 / stepMs * colW, cx = x0 + (k.start - tStart) / stepMs * colW + wide / 2;
+      const hideAfter = replayRef.current.on ? tStart + N * stepMs : Infinity;
+      if (candleSec) for (const raw of heatCandles(cols, 0, candleSec)) {
+        const k = trueCandle(raw, klines?.get(lead, candleSec, raw.start) ?? null, candleSec, cols[raw.last]?.time ?? 0, hideAfter);
+        const wide = candleSec * 1000 / stepMs * colW, cx = candleCentre(x0 + (k.start - tStart) / stepMs * colW, wide, HW);
         if (Number.isNaN(k.open) || cx < -wide || cx > W) continue;
         drawCandle(ctx, cx, wide, priceToY(k.open, top, band, H), priceToY(k.high, top, band, H), priceToY(k.low, top, band, H), priceToY(k.close, top, band, H));
         candleCount++;
@@ -1113,7 +1118,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
   const recordedNote = !recordedAvail && !toolDemoEnabled() && !recordedPair && recState !== 'waiting';
   useEffect(() => {
     heatmapUi.publish({
-      intensity, setIntensity, windowMin, setWindowMin, windows: [...WINDOWS, ...(recordedAvail ? LONG_WINDOWS : [])], grouping, setGrouping, groupings: GROUPINGS,
+      intensity, setIntensity, windowMin, setWindowMin, windows: [...WINDOWS], grouping, setGrouping, groupings: GROUPINGS,
       minBubble, setMinBubble, bubblesOn, setBubblesOn, unit: bubbleUnit, selectUnit, coinLabel, walls, updateWalls, pro, updatePro, alerts, updateAlerts, mob, setMob,
       retentionText, historyText: recordedAvail ? historyText : null, recordedNote, signedIn: userId !== null,
       reset: () => { const d = HEATMAP_VIEW_DEFAULT; setWindowMin(d.windowMin); setGrouping(d.grouping); setMinBubble(d.minBubble); setBubblesOn(d.bubblesOn); selectUnit('USDT'); updateWalls({ ...DEFAULT_WALLS }); updatePro({ ...DEFAULT_PRO }); updateAlerts({ ...DEFAULT_ALERTS }); setMob({ ladder: false, panels: false, tape: false }); resetViewRef.current?.(); },
@@ -1121,18 +1126,31 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
   });
   useEffect(() => () => heatmapUi.publish(null), []);
   const replayButton = (cls: string, icon: string) => <Button variant="ghost" size="sm" aria-pressed={replayOn} disabled={!recordedAvail && collected < 120} onClick={() => setReplayOn(v => { if (v) replayApi.current?.exit(); return !v; })} className={`${cls} ${replayOn ? 'bg-t-accent text-t-bg hover:bg-t-accent/90' : control}`}><History className={icon} />Replay</Button>;
+  // Two choices that never change each other: how much time the heatmap shows, and the time of one candle on it.
+  const timeRow = (name: string, label: string, list: readonly number[], value: number, text: (v: number) => string, set: (v: number) => void, note: string | null) => <div className="flex min-w-0 items-center gap-1" data-testid={`${name.toLowerCase()}-times`}>
+    <span className="w-14 shrink-0 text-t-muted">{name}</span>
+    <GlideRow value={String(value)} role="group" aria-label={label} className={`flex gap-0.5 ${mobile ? 'min-w-0 flex-1' : ''}`}>{list.map(v => <Button key={v} data-glide={String(v)} type="button" variant="ghost" size="sm" aria-pressed={value === v} onClick={() => set(v)} className={`${mobile ? 'h-9 min-w-0 flex-1 px-0' : 'h-6 px-2'} text-xs ${value === v ? 'btn-accent' : control}`}>{text(v)}</Button>)}</GlideRow>
+    {note && <span className="shrink-0 text-[10px] tabular-nums text-t-muted mobile:text-xs" data-testid={`${name.toLowerCase()}-note`}>{note}</span>}
+  </div>;
+  const timeRows = <>
+    {timeRow('Heatmap', 'Time shown on the heatmap', WINDOWS, windowMin, windowLabel, setWindowMin, WINDOWS.some(v => v === windowMin) ? null : windowLabel(windowMin))}
+    {timeRow('Candles', 'Time of one candle', HEAT_CANDLE_SECS, pro.candles ? pro.candleSec : 0, candleLabel, v => updatePro({ candleSec: v, candles: true }), !pro.candles ? 'Off' : drawnSec === pro.candleSec ? null : `Drawn as ${candleLabel(drawnSec)}`)}
+  </>;
   return <div style={{ '--heat-bg': HEAT_LOOK.ground, '--heat-text': HEAT_LOOK.text, '--heat-grid': HEAT_LOOK.line } as CSSProperties} className={`heatmap-surface relative flex h-full w-full flex-col ${mobile || floating ? 'min-h-0' : 'min-h-80'}`} data-testid="heatmap">
-    {mobile ? <div className="flex h-11 shrink-0 items-center gap-2 border-b border-t-border px-2 text-xs">
+    {mobile ? <><div className="flex h-11 shrink-0 items-center gap-2 border-b border-t-border px-2 text-xs">
       <span className="min-w-0 flex-1 truncate font-semibold text-t-text">{symbol} · Heatmap · {windowLabel(windowMin)}</span>
       {!live && liveButton('h-10 px-3 text-xs')}
       <Button variant="ghost" size="sm" onClick={center} className={`h-10 px-3 text-xs ${control}`} title="Center on the current price"><Crosshair className="size-4" />Center</Button>
       {replayButton('h-10 px-3 text-xs', 'size-4')}
-    </div> : <>
+    </div>
+    <div className="grid shrink-0 gap-y-0.5 border-b border-t-border px-2 py-1 text-xs">{timeRows}</div>
+    </> : <>
     <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-t-border px-3 py-1.5 text-xs">
       <span className="font-semibold text-t-text">{symbol} · Heatmap</span>
       <Button variant="ghost" size="sm" onClick={center} className={`h-6 px-2 text-xs ${control}`} title="Center on the current price"><Crosshair className="size-3" />Center</Button>
       {replayButton('h-6 px-2 text-xs', 'size-3')}
       {!live && liveButton('h-6 px-2 text-xs')}
+      {timeRows}
       <span className="basis-full text-[10px] text-t-muted tabular-nums"><span data-testid="history-kept">{retentionText}</span>{recordedNote && <> · <span data-testid="recorded-only">Live history only</span></>}{recordedAvail && <> · <span data-testid="history-range">{historyText}</span></>}</span>
     </div>
     </>}

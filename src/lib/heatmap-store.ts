@@ -109,7 +109,7 @@ export function refineHeatmapRows(source: HeatSource, symbol: string, entry: Ent
 
 type RawTrade = { time: number; price: number; size: number; side: 'Buy' | 'Sell'; count?: number };
 
-async function fetchJson(url: string): Promise<any | null> {
+export async function fetchJson(url: string): Promise<any | null> {
   if (Date.now() < blockedUntil) return null;
   try {
     const res = await fetch(url);
