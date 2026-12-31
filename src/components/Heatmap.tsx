@@ -20,7 +20,6 @@ import { RestFilter } from '@/lib/heatmap-rest';
 import { SteadyRows, savedDepth } from '@/lib/heatmap-saved';
 import { OnePicture, oneScale, rowsOfPicture } from '@/lib/heatmap-one';
 import { DEFAULT_WALLS, HEATMAP_WALLS_KEY, WALL_STATUS_LABEL, eatenText, wallEaten, detectWalls, restoreWallSettings, wallAge, wallAlpha, wallThreshold, wallWidth, type Wall, type WallSettings } from '@/lib/heatmap-walls';
-import { HEATMAP_UNIT_KEY, restoreHeatmapUnit, type HeatmapUnit } from '@/lib/terminal-state';
 import { MAX_DEPTH_SPAN_RATIO, bookDepthSpan, calibrateHeatmap, dropInsaneCalibration, getHeatmapEntry, persistHeatmaps, refineHeatmapRows, type HeatSource } from '@/lib/heatmap-store';
 import { orderBook, secondBook } from '@/lib/order-book';
 import { holdTradeSources, type HeldTrade, type TradeSource } from '@/lib/live-price';
@@ -39,7 +38,6 @@ const BOOK_AHEAD = .24, BOOK_AHEAD_PHONE = .16; // share of the plot right of "n
 const ZOOM_SETTLE_MS = 250; // recorded pages are read once the zoom has rested this long
 const READS_AT_ONCE = 4, READ_AGAIN_MS = 5000, READ_AGAIN_MOST_MS = 300000;
 const WINDOWS = [1, 5, 15, 30, 60, 240] as const; // minutes on screen offered above the heatmap; the candles have their own times
-const GROUPINGS = [1, 2, 5, 10] as const;
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -92,26 +90,23 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
     tick(); return () => { stopped = true; clearTimeout(t); };
   }, [symbol, recordedPair]);
   const [windowMin, setWindowMin] = useState<number>(HEATMAP_VIEW_DEFAULT.windowMin);
-  const [grouping, setGrouping] = useState<number>(1);
+  // Row grouping and the bubbles' unit left the Edit menu; both stay at their standard.
+  const grouping: number = HEATMAP_VIEW_DEFAULT.grouping, bubbleUnit = 'USDT' as 'USDT' | 'BTC';
   const [drawnSec, setDrawnSec] = useState<number>(DEFAULT_PRO.candleSec); // the candle time that has room, when the picked one has not
   const [minBubble, setMinBubble] = useState(10000);
   const [bubblesOn, setBubblesOn] = useState(true);
-  const [bubbleUnit, setBubbleUnit] = useState<HeatmapUnit>('USDT');
-  useEffect(() => { try { setBubbleUnit(restoreHeatmapUnit(localStorage.getItem(HEATMAP_UNIT_KEY))); } catch { /* unavailable browser storage */ } }, []);
-  const selectUnit = (unit: HeatmapUnit) => { setBubbleUnit(unit); if (!toolDemoEnabled()) { try { localStorage.setItem(HEATMAP_UNIT_KEY, unit); } catch { /* unavailable browser storage */ } } };
-  const coinLabel = symbol.replace(/USDT$/, '');
   const [walls, setWalls] = useState<WallSettings>(DEFAULT_WALLS);
   useEffect(() => { try { setWalls(restoreWallSettings(localStorage.getItem(HEATMAP_WALLS_KEY))); } catch { /* unavailable browser storage */ } }, []);
   const updateWalls = (patch: Partial<WallSettings>) => setWalls(prev => { const next = { ...prev, ...patch }; if (!toolDemoEnabled()) { try { localStorage.setItem(HEATMAP_WALLS_KEY, JSON.stringify(next)); } catch { /* unavailable browser storage */ } } return next; });
   const [pro, setPro] = useState<ProSettings>(DEFAULT_PRO);
-  useEffect(() => { try { setPro(restoreProSettings(localStorage.getItem(HEATMAP_PRO_KEY))); setBubbleUnit(restoreHeatmapUnit(localStorage.getItem(HEATMAP_UNIT_KEY))); } catch { /* unavailable browser storage */ } }, []);
+  useEffect(() => { try { setPro(restoreProSettings(localStorage.getItem(HEATMAP_PRO_KEY))); } catch { /* unavailable browser storage */ } }, []);
   const updatePro = (patch: Partial<ProSettings>) => setPro(prev => { const next = { ...prev, ...patch }; if (!toolDemoEnabled()) { try { localStorage.setItem(HEATMAP_PRO_KEY, JSON.stringify(next)); } catch { /* unavailable browser storage */ } } return next; });
   // Contrast is saved with the colours, so the picture a trader sets up is still there after a reload.
   const intensity = pro.contrast, setIntensity = (contrast: number) => updatePro({ contrast });
   // The Tools panel edits Wall lines / Time & Sales / panel switches in storage and announces it; re-read so both stay in sync.
   useEffect(() => { const sync = () => { try { setWalls(restoreWallSettings(localStorage.getItem(HEATMAP_WALLS_KEY))); setPro(restoreProSettings(localStorage.getItem(HEATMAP_PRO_KEY))); } catch { /* unavailable browser storage */ } }; window.addEventListener('depthlens-heatmap-settings', sync); return () => window.removeEventListener('depthlens-heatmap-settings', sync); }, []);
-  // Phones collapse ladder, lower panels and Time & Sales into toggles (off until tapped).
-  const [mob, setMob] = useState({ ladder: false, panels: false, tape: false });
+  // On a phone the order sizes on the side are off until asked for.
+  const [phoneLadder, setPhoneLadder] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<AlertSettings>(DEFAULT_ALERTS);
   useEffect(() => { let off = false; void import('@/integrations/supabase/client').then(({ supabase }) => supabase.auth.getSession()).then(({ data }) => { if (off) return; const id = data.session?.user.id ?? null; setUserId(id); try { setAlerts(restoreAlerts(localStorage.getItem(alertsKey(id)))); } catch { /* unavailable browser storage */ } }).catch(() => { /* signed-out or offline: guest alerts */ }); return () => { off = true; }; }, []);
@@ -129,7 +124,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
   const rangeRef = useRef<HTMLSpanElement>(null);
   // Mutable view/drawing state; the rAF loop reads these refs so drawing never rerenders React.
   const view = useRef<PriceView>({ center: NaN, band: 0 });
-  const showLadder = mobile ? mob.ladder : pro.ladder, showPanels = mobile ? mob.panels : (pro.cvd || pro.imbalance), showTape = mobile ? mob.tape : pro.tape;
+  const showLadder = mobile ? phoneLadder : pro.ladder, showPanels = pro.cvd || pro.imbalance, showTape = pro.tape;
   const controls = useRef({ intensity, windowMin, grouping, minBubble, bubblesOn, bubbleUnit, walls, pro, alerts, showLadder, showPanels });
   controls.current = { intensity, windowMin, grouping, minBubble, bubblesOn, bubbleUnit, walls, pro, alerts, showLadder, showPanels };
   const specRef = useRef(spec); specRef.current = spec;
@@ -400,7 +395,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       const c0 = controls.current;
       const cobW = mobileRef.current ? 62 : COB_W, svpW = mobileRef.current ? 46 : SVP_W;
       const ladderW = c0.showLadder ? cobW + (c0.pro.svp ? svpW : 0) : 0;
-      const nPanels = c0.showPanels ? (mobileRef.current ? 2 : [c0.pro.cvd, c0.pro.imbalance].filter(Boolean).length) : 0;
+      const nPanels = c0.showPanels ? [c0.pro.cvd, c0.pro.imbalance].filter(Boolean).length : 0;
       const panelsH = nPanels ? Math.min(Math.round(cssH * .45), c0.pro.panelH) : 0;
       const W = cssW - AXIS_W - ladderW, H = cssH - AXIS_H - panelsH;
       if (layout.H !== H || layout.panelsH !== panelsH || layout.W !== W) setLayoutBox({ H, panelsH, right: cssW - W + 8 });
@@ -613,7 +608,8 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
       ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
       // Traded volume along the bottom edge: green when buyers led, red when sellers led.
       if (c.pro.volume) {
-        const vols = volumeBars(cols, 0, barSec), most = vols.reduce((m, v) => Math.max(m, v.total), 0), tall = Math.max(24, H * .08);
+        // A bar of hours in a view of minutes would be one green or red block over the heat: at least a few bars show.
+        const volSec = [...HEAT_CANDLE_SECS].reverse().find(v => v <= barSec && v * 1000 / stepMs * colW <= cols.length * colW / 3) ?? 60, vols = volumeBars(cols, 0, volSec), most = vols.reduce((m, v) => Math.max(m, v.total), 0), tall = Math.max(24, H * .08);
         ctx.globalAlpha = .86;
         for (const v of vols) { if (!v.total) continue; const h = Math.max(1, v.total / most * tall), x = x0 + v.first * colW, w = (v.last - v.first + 1) * colW; ctx.fillStyle = v.buy * 2 >= v.total ? cUp : cDown; ctx.fillRect(x, H - h, Math.max(1, w - .5), h); }
         ctx.globalAlpha = 1;
@@ -698,13 +694,14 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
           ctx.globalAlpha = Math.max(.7, l.alpha); ctx.fillStyle = l.color; ctx.fillText(l.text, W - 5, ly);
           tags.push({ x: W - tw - 9, y: ly, w: tw + 9 });
         }
-        // Finished walls back in time: a small word where the line ends; the largest first, and none over another.
+        // Finished walls back in time: a small word where the line ends; the ten largest only, and none over another. Every line stays.
         ctx.font = '9px sans-serif'; ctx.textAlign = 'left';
+        let ended = 0;
         for (const l of bySize) {
-          if (!l.end) continue;
+          if (!l.end || ended >= 10) continue;
           const tw = ctx.measureText(l.end.text).width + 6, x = l.end.x + 3, y = Math.min(H - 4, Math.max(10, l.y + 4));
           if (x + tw > W || x < 0 || (x < 145 && y < 60) || tags.some(q => x < q.x + q.w + 3 && q.x < x + tw + 3 && Math.abs(q.y - y) < 13)) continue;
-          tags.push({ x, y, w: tw });
+          tags.push({ x, y, w: tw }); ended++;
           ctx.globalAlpha = .8; ctx.fillStyle = cBg; ctx.fillRect(x, y - 9, tw, 12);
           ctx.globalAlpha = .95; ctx.fillStyle = l.color; ctx.fillText(l.end.text, x + 3, y);
         }
@@ -814,7 +811,7 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
 
       // ---- Lower panels sharing the heatmap time axis: Volume, CVD, Order book imbalance ----
       if (panelsH) {
-        const pr2 = c.pro, list = (mobileRef.current ? ['cvd', 'imbalance'] : (['cvd', 'imbalance'] as const).filter(k => pr2[k])) as ('cvd' | 'imbalance')[];
+        const pr2 = c.pro, list = (['cvd', 'imbalance'] as const).filter(k => pr2[k]);
         const fk = `${N}:${cols[0]?.time}:${cols.at(-1)?.time}:${pr2.imbPct}:${pr2.cvdSession}`;
         // Flows cover only the built columns and refresh at most four times per second; drawing looks them up by time.
         if (fk !== flowsKey) {
@@ -1118,10 +1115,10 @@ export function Heatmap({ symbol, spec, bridge, mobile = false, floating = false
   const recordedNote = !recordedAvail && !toolDemoEnabled() && !recordedPair && recState !== 'waiting';
   useEffect(() => {
     heatmapUi.publish({
-      intensity, setIntensity, windowMin, setWindowMin, windows: [...WINDOWS], grouping, setGrouping, groupings: GROUPINGS,
-      minBubble, setMinBubble, bubblesOn, setBubblesOn, unit: bubbleUnit, selectUnit, coinLabel, walls, updateWalls, pro, updatePro, alerts, updateAlerts, mob, setMob,
-      retentionText, historyText: recordedAvail ? historyText : null, recordedNote, signedIn: userId !== null,
-      reset: () => { const d = HEATMAP_VIEW_DEFAULT; setWindowMin(d.windowMin); setGrouping(d.grouping); setMinBubble(d.minBubble); setBubblesOn(d.bubblesOn); selectUnit('USDT'); updateWalls({ ...DEFAULT_WALLS }); updatePro({ ...DEFAULT_PRO }); updateAlerts({ ...DEFAULT_ALERTS }); setMob({ ladder: false, panels: false, tape: false }); resetViewRef.current?.(); },
+      intensity, setIntensity,
+      minBubble, setMinBubble, bubblesOn, setBubblesOn, walls, updateWalls, pro, updatePro, alerts, updateAlerts, phoneLadder, setPhoneLadder,
+      retentionText, recordedNote, signedIn: userId !== null,
+      reset: () => { const d = HEATMAP_VIEW_DEFAULT; setWindowMin(d.windowMin); setMinBubble(d.minBubble); setBubblesOn(d.bubblesOn); updateWalls({ ...DEFAULT_WALLS }); updatePro({ ...DEFAULT_PRO }); updateAlerts({ ...DEFAULT_ALERTS }); setPhoneLadder(false); resetViewRef.current?.(); },
     });
   });
   useEffect(() => () => heatmapUi.publish(null), []);

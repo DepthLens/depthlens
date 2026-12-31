@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ROWS, type Column, type HeatTrade } from '@/lib/heatmap-data';
-import { bookImbalance, replayAdvance, restoreProSettings, scalePos, scaleRange, sessionProfile } from '@/lib/heatmap-pro';
+import { bookImbalance, replayAdvance, DEFAULT_PRO, restoreProSettings, scalePos, scaleRange, sessionProfile } from '@/lib/heatmap-pro';
 import { MarkerEngine } from '@/lib/heatmap-markers';
 import { AlertGate } from '@/lib/heatmap-alerts';
 
@@ -74,8 +74,8 @@ describe('replay and settings', () => {
     expect(replayAdvance(0, 100, 20, 10000)).toEqual({ t: 2000, done: false });
     expect(replayAdvance(9000, 100, 20, 10000)).toEqual({ t: 10000, done: true });
   });
-  it('Time & Sales is off by default and imbalance range is clamped', () => {
+  it('Time & Sales is off by default and the imbalance range is the standard one', () => {
     const s = restoreProSettings(JSON.stringify({ imbPct: 5 }));
-    expect(s.tape).toBe(false); expect(s.imbPct).toBe(0.5);
+    expect(s.tape).toBe(false); expect(s.imbPct).toBe(DEFAULT_PRO.imbPct);
   });
 });

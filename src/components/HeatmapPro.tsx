@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { Pause, Play, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { DEPTH_NOTE, IMB_PCTS, REPLAY_SPEEDS, type ProSettings } from '@/lib/heatmap-pro';
-import { ALERT_LABEL, type AlertKind, type AlertSettings } from '@/lib/heatmap-alerts';
+import { REPLAY_SPEEDS } from '@/lib/heatmap-pro';
 import { heatTape, type TapeOrder, type TapeTrade } from '@/lib/heatmap-tape';
 import { SWEEP_LEVELS, flowNow, flowSpeed, latestFlow, type FlowSpeed } from '@/lib/taker-orders';
 import { formatPrice, type PriceSpec } from '@/lib/market-data';
@@ -12,52 +11,6 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
 const compact = (n: number) => n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}K` : n.toFixed(0);
 const toLocalInput = (t: number) => { const d = new Date(t); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
 const on = 'bg-t-accent text-t-bg hover:bg-t-accent/90', off = 'text-t-muted hover:bg-t-border/50 hover:text-t-text';
-
-function Toggle({ label, checked, onChange, mobile }: { label: string; checked: boolean; onChange: (v: boolean) => void; mobile?: boolean }) {
-  return <label className={`flex items-center justify-between gap-3 text-t-muted ${mobile ? 'h-10' : 'h-6'}`}>{label}<input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} aria-label={label} className={`${mobile ? 'size-5' : ''} accent-current`} /></label>;
-}
-function Num({ label, value, onChange, step, mobile, min = 0 }: { label: string; value: number; onChange: (v: number) => void; step: number; mobile?: boolean; min?: number }) {
-  return <label className={`flex items-center justify-between gap-3 text-t-muted ${mobile ? 'h-10' : 'h-7'}`}>{label}<input type="number" min={min} step={step} value={value} onChange={e => onChange(Math.max(min, Number(e.target.value) || 0))} aria-label={label} className={`${mobile ? 'h-10 w-28 text-sm' : 'h-6 w-24 text-xs'} rounded border border-t-border bg-t-bg px-1 text-t-text`} /></label>;
-}
-
-export function HeatmapProPanel({ pro, update, alerts, updateAlerts, recordedNote, signedIn, mobile = false }: { pro: ProSettings; update: (p: Partial<ProSettings>) => void; alerts: AlertSettings; updateAlerts: (p: Partial<AlertSettings>) => void; recordedNote: boolean; signedIn: boolean; mobile?: boolean }) {
-  const head = 'pt-2 text-[11px] font-semibold uppercase tracking-wide text-t-muted';
-  const askBrowser = async (v: boolean) => {
-    if (v && typeof Notification !== 'undefined' && Notification.permission !== 'granted') { try { const r = await Notification.requestPermission(); if (r !== 'granted') { updateAlerts({ browser: false }); return; } } catch { updateAlerts({ browser: false }); return; } }
-    updateAlerts({ browser: v });
-  };
-  return <div className={`space-y-1 ${mobile ? 'text-sm' : 'text-xs'}`} data-testid="heatmap-pro-panel">
-    <p className="text-t-muted" data-testid="depth-note">{DEPTH_NOTE}</p>
-    {recordedNote && <p className="text-t-muted">Live history only</p>}
-    <div className={head}>Price range</div>
-    <Toggle mobile={mobile} label="Auto-fit price range" checked={pro.autoFit} onChange={v => update({ autoFit: v })} />
-    {!mobile && <>
-      <div className={head}>Right side</div>
-      <Toggle label="Order book ladder (COB)" checked={pro.ladder} onChange={v => update({ ladder: v })} />
-      <Toggle label="Session volume profile (SVP)" checked={pro.svp} onChange={v => update({ svp: v })} />
-      <Toggle label="Time & Sales" checked={pro.tape} onChange={v => update({ tape: v })} />
-      <div className={head}>Lower panels</div>
-      <Toggle label="Volume bars" checked={pro.volume} onChange={v => update({ volume: v })} />
-      <Toggle label="CVD" checked={pro.cvd} onChange={v => update({ cvd: v })} />
-      <Toggle label="Order book imbalance" checked={pro.imbalance} onChange={v => update({ imbalance: v })} />
-    </>}
-    {mobile && <Toggle mobile label="SVP inside the book ladder" checked={pro.svp} onChange={v => update({ svp: v })} />}
-    <Toggle mobile={mobile} label="CVD resets each session (00:00 UTC)" checked={pro.cvdSession} onChange={v => update({ cvdSession: v })} />
-    <div className="flex items-center justify-between gap-2 text-t-muted">Imbalance range<span className="flex gap-1">{IMB_PCTS.map(v => <Button key={v} variant="ghost" size="sm" aria-pressed={pro.imbPct === v} onClick={() => update({ imbPct: v })} className={`${mobile ? 'h-9' : 'h-6'} px-1.5 text-xs ${pro.imbPct === v ? on : off}`}>{v}%</Button>)}</span></div>
-    <Num mobile={mobile} label="T&S: big trade (USDT)" step={10000} value={pro.tapeBig} onChange={v => update({ tapeBig: v })} />
-    <Num mobile={mobile} label="Bubble size text from (USDT)" step={50000} value={pro.bubbleText} onChange={v => update({ bubbleText: v })} />
-    <div className={head}>Markers (context, not signals)</div>
-    <Toggle mobile={mobile} label="P · Pulled (≥70% gone in 10s, little traded)" checked={pro.pulled} onChange={v => update({ pulled: v })} />
-    <Toggle mobile={mobile} label="◆ Possible iceberg (30s traded > 2× visible)" checked={pro.iceberg} onChange={v => update({ iceberg: v })} />
-    <Toggle mobile={mobile} label="▲ Absorption (top 5% burst, < 2 ticks)" checked={pro.absorption} onChange={v => update({ absorption: v })} />
-    <div className={head}>Alerts {signedIn ? '(saved to your account on this browser)' : '(sign in to save per account)'}</div>
-    {(Object.keys(ALERT_LABEL) as AlertKind[]).map(k => <Toggle key={k} mobile={mobile} label={ALERT_LABEL[k]} checked={alerts[k]} onChange={v => updateAlerts({ [k]: v })} />)}
-    <Num mobile={mobile} label="Wall size for alerts (USDT)" step={500000} value={alerts.wallSize} onChange={v => updateAlerts({ wallSize: v })} />
-    <Num mobile={mobile} label="Near wall within (%)" step={0.05} value={alerts.nearPct} onChange={v => updateAlerts({ nearPct: v })} />
-    <Toggle mobile={mobile} label="Browser notifications" checked={alerts.browser} onChange={v => void askBrowser(v)} />
-    <p className="text-t-muted">Wall alerts need Wall lines on. Same wall alerts at most once per 5 minutes.</p>
-  </div>;
-}
 
 export function ReplayBar({ replayRef, api, minTime, onExit, mobile }: { replayRef: MutableRefObject<ReplayState>; api: MutableRefObject<{ start: (t: number) => void; exit: () => void } | null>; minTime: number; onExit: () => void; mobile: boolean }) {
   const [startValue, setStartValue] = useState(() => toLocalInput(Math.max(minTime, Date.now() - 3600000)));

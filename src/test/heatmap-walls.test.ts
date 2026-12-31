@@ -38,8 +38,8 @@ describe('heatmap wall lines', () => {
     const walls = run(seconds(220, t => t < 150 ? col(t, 100.5, { 95: 500 }) : t < 160 ? col(t, 95.8, { 95: 500 }, 95.5, 96) : col(t, 100.5, { 95: 500 })));
     expect(walls[0]).toMatchObject({ side: 'bid', status: 'held' });
   });
-  it('restores saved settings and falls back to defaults', () => {
-    expect(restoreWallSettings(JSON.stringify({ on: false, percentile: 2, minMs: 300000 }))).toMatchObject({ on: false, percentile: 2, minMs: 300000, fadeMs: 3600000 });
+  it('keeps on or off; what the menu no longer offers has its standard value', () => {
+    expect(restoreWallSettings(JSON.stringify({ look: DEFAULT_WALLS.look, on: false, percentile: 2, minMs: 300000 }))).toEqual({ ...DEFAULT_WALLS, on: false });
     expect(restoreWallSettings('nonsense')).toEqual(DEFAULT_WALLS);
     expect(restoreWallSettings(JSON.stringify({ percentile: 7 })).percentile).toBe(1);
   });

@@ -1,7 +1,7 @@
 // Two fingers on the plot, and an order's colour while the price is zoomed.
 import { describe, expect, it } from 'vitest';
 import type { Column } from '@/lib/heatmap-data';
-import { ZOOM_MIN, clampWindow, pinchStart, pinchZoom } from '@/lib/heatmap-grid';
+import { pinchStart, pinchZoom } from '@/lib/heatmap-grid';
 import { SCALE_EVERY_MS, SCALE_STEADY, priceScale } from '@/lib/heatmap-pro';
 import { fillColumn } from '@/lib/heatmap-view';
 
@@ -18,7 +18,6 @@ describe('two-finger zoom', () => {
     expect(pinchZoom(joined.from, 120, 140)).toMatchObject({ time: 1, price: .5 });
   });
   it('fingers that nearly meet do not blow the picture up', () => { expect(pinchZoom(pinchStart(240, 0), 1, 0).time).toBe(10); });
-  it('the window keeps its limits', () => { expect(clampWindow(.1, 60)).toBe(ZOOM_MIN); expect(clampWindow(900, 240)).toBe(240); expect(clampWindow(17, 60)).toBe(17); });
 });
 
 const T0 = 1_800_000_000_000, SPAN = 400;

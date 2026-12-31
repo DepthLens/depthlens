@@ -1,21 +1,17 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Info, RotateCcw, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { GlideRow } from '@/components/ui/glide-row';
 import { Switch } from '@/components/ui/switch';
 import { MenuDropdown } from '@/components/MenuDropdown';
-import { HeatmapProPanel } from '@/components/HeatmapPro';
 import { heatmapUi } from '@/lib/heatmap-ui';
 import { DomSettingsFields, DOM_ROW_EVENT, DOM_SYNC_EVENT, domRow } from '@/components/DomLadder';
 import { FlowRadarSettingsForm, RADAR_SYNC_EVENT, loadRadarState, readRadarState, saveRadarState, type RadarState } from '@/components/FlowRadarSettings';
 import { DOM_DEFAULT, DOM_KEY, restoreDomSettings, type DomSettings } from '@/lib/dom-ladder';
-import { windowLabel } from '@/lib/heatmap-grid';
 import { resetToDefault } from '@/lib/edit-panel';
 import { heatColor } from '@/lib/heatmap-data';
 import { BUBBLE_SCALE } from '@/lib/heatmap-pro';
-import { REST_TIMES } from '@/lib/heatmap-rest';
-import { HEAT_CANDLE_SECS, candleLabel } from '@/lib/heatmap-candles';
-import { WALL_FADES, WALL_INFO, WALL_MIN_TIMES, WALL_PERCENTILES, wallAge } from '@/lib/heatmap-walls';
+import { ALERT_LABEL } from '@/lib/heatmap-alerts';
+import { WALL_INFO } from '@/lib/heatmap-walls';
 
 // Swatches use the heatmap's own colours: smallest size on the left, largest on the right.
 const scaleCss = (contrast: number) => `linear-gradient(90deg, ${Array.from({ length: 41 }, (_, i) => `rgb(${heatColor(i / 40, contrast).join(',')})`).join(', ')})`;
@@ -38,54 +34,51 @@ export function EditPanel({ open, onClose, mobile, theme, button, sections, disa
   </MenuDropdown>;
 }
 
-/** Heatmap options formerly in the rows above the heatmap and its settings sheet. */
+// Iceberg and absorption alerts went with their marks on the picture.
+const EDIT_ALERTS = ['newWall', 'wallPulled', 'nearWall'] as const;
+const askBrowser = async (v: boolean, set: (p: { browser: boolean }) => void) => {
+  if (v && typeof Notification !== 'undefined' && Notification.permission !== 'granted') { try { if (await Notification.requestPermission() !== 'granted') { set({ browser: false }); return; } } catch { set({ browser: false }); return; } }
+  set({ browser: v });
+};
+
+/** What a trader changes on the heatmap. The time shown and the candle time stand above the heatmap itself. */
 export function HeatmapEditSection({ mobile }: { mobile: boolean }) {
   const h = useSyncExternalStore(heatmapUi.subscribe, heatmapUi.get, () => null);
   if (!h) return <p className="px-3 text-xs text-t-muted">Heatmap settings appear here while the Heatmap is showing.</p>;
-  const on = 'btn-accent', off = 'text-t-muted hover:bg-t-border/50 hover:text-t-text';
-  const btn = `${mobile ? 'h-10 text-sm' : 'h-7 text-xs'} px-2`;
   const sw = 'data-[state=checked]:bg-t-accent data-[state=unchecked]:bg-t-border';
   const head = 'pt-3 text-[11px] font-semibold uppercase tracking-wide text-t-muted';
   const row = `flex items-center justify-between gap-3 text-t-muted ${mobile ? 'min-h-10' : 'min-h-8'}`;
   const input = `${mobile ? 'h-10 w-28 text-sm' : 'h-7 w-24 text-xs'} rounded border border-t-border bg-t-bg px-1.5 text-t-text`;
-  const pick = <T,>(label: string, values: readonly T[], value: T, set: (v: T) => void, text: (v: T) => string) => <GlideRow value={String(value)} role="group" aria-label={label} className="flex flex-wrap gap-1">{values.map(v => <Button key={String(v)} data-glide={String(v)} type="button" variant="ghost" aria-pressed={value === v} onClick={() => set(v)} className={`${btn} ${value === v ? on : off}`}>{text(v)}</Button>)}</GlideRow>;
+  const toggle = (label: string, checked: boolean, set: (v: boolean) => void, name = label) => <label className={row}>{label}<Switch aria-label={name} checked={checked} onCheckedChange={set} className={sw} /></label>;
+  const slider = (label: string, value: number, text: string, range: { min: number; max: number; step: number }, set: (v: number) => void) => <label className={row}><span>{label} <span className="tabular-nums text-t-text">{text}</span></span><input type="range" {...range} value={value} onChange={e => set(Number(e.target.value))} aria-label={label} className="w-36 accent-current" /></label>;
+  const amount = (label: string, value: number, step: number, set: (v: number) => void) => <label className={row}>{label}<input type="number" min={0} step={step} value={value} onChange={e => set(Math.max(0, Number(e.target.value) || 0))} aria-label={label} className={input} /></label>;
+  const ladder = mobile ? h.phoneLadder : h.pro.ladder, setLadder = mobile ? h.setPhoneLadder : (v: boolean) => h.updatePro({ ladder: v });
+  const alerting = EDIT_ALERTS.some(k => h.alerts[k]);
   return <div className={`space-y-1 px-3 ${mobile ? 'text-sm' : 'text-xs'}`} data-testid="heatmap-edit">
     <p data-testid="history-kept" className="text-t-muted">{h.retentionText}{h.recordedNote && ' · Live history only'}</p>
-    {h.historyText && <p className="text-t-muted tabular-nums">{h.historyText}</p>}
     <div className={head}>Colours</div>
     <div role="img" aria-label="Colour scale: black for the smallest orders, then blue, white, yellow and orange, red for the largest" className="h-3 rounded-sm ring-1 ring-t-border" style={{ background: scaleCss(h.intensity) }} />
     <p className="flex justify-between text-t-muted"><span>Smallest order</span><span>Largest order</span></p>
-    <label className={row}><span>Contrast <span className="tabular-nums text-t-text">{h.intensity.toFixed(1)}</span></span><input type="range" min={0.2} max={3} step={0.1} value={h.intensity} onChange={e => h.setIntensity(Number(e.target.value))} aria-label="Contrast" className="w-36 accent-current" /></label>
-    <label className={row}><span>Hide smallest <span className="tabular-nums text-t-text">{h.pro.lowCut}%</span></span><input type="range" min={0} max={50} step={1} value={h.pro.lowCut} onChange={e => h.updatePro({ lowCut: Number(e.target.value) })} aria-label="Lower cut-off" className="w-36 accent-current" /></label>
-    <label className={row}><span>Full colour from top <span className="tabular-nums text-t-text">{(100 - h.pro.highCut).toFixed(1)}%</span></span><input type="range" min={0.1} max={20} step={0.1} value={Number((100 - h.pro.highCut).toFixed(1))} onChange={e => h.updatePro({ highCut: Number((100 - Number(e.target.value)).toFixed(1)) })} aria-label="Upper cut-off" className="w-36 accent-current" /></label>
-    <label className={row}>Soft rows around large orders<Switch aria-label="Toggle soft rows" checked={h.pro.soft} onCheckedChange={v => h.updatePro({ soft: v })} className={sw} /></label>
-    <div className={head}>Order filter</div>
-    <label className={row}>Hide rows under (USDT)<input type="number" min={0} step={50000} value={h.pro.minRow} onChange={e => h.updatePro({ minRow: Math.max(0, Number(e.target.value) || 0) })} aria-label="Hide rows under" className={input} /></label>
-    <div className={row}>Hide orders gone within{pick<number>('Hide orders gone within', REST_TIMES, h.pro.restSec, v => h.updatePro({ restSec: v }), v => v ? `${v}s` : 'Off')}</div>
-    {h.pro.restSec > 0 && <p className="text-t-muted">A new order appears after {h.pro.restSec} seconds, drawn from its start. The book on the side still shows everything.</p>}
-    <div className={head}>Candles</div>
-    <label className={row}>Candles on the heatmap<Switch aria-label="Toggle candles on the heatmap" checked={h.pro.candles} onCheckedChange={v => h.updatePro({ candles: v })} className={sw} /></label>
-    {h.pro.candles && <div className={row}>Candle time{pick<number>('Candle time', HEAT_CANDLE_SECS, h.pro.candleSec, v => h.updatePro({ candleSec: v }), candleLabel)}</div>}
-    <div className={head}>Time window{!h.windows.includes(h.windowMin) && <span className="normal-case tracking-normal tabular-nums text-t-text"> {windowLabel(h.windowMin)}</span>}</div>{pick<number>('Time window', h.windows, h.windowMin, h.setWindowMin, windowLabel)}
-    <div className={head}>Grouping</div>{pick<number>('Grouping', h.groupings, h.grouping, h.setGrouping, g => `x${g}`)}
-    <div className={head}>Trade bubbles</div>
-    <label className={row}>Trade bubbles<Switch aria-label="Toggle trade bubbles" checked={h.bubblesOn} onCheckedChange={h.setBubblesOn} className={sw} /></label>
-    {h.bubblesOn && <label className={row}><span>Bubble size <span className="tabular-nums text-t-text">{Math.round(h.pro.bubbleScale * 100)}%</span></span><input type="range" min={BUBBLE_SCALE.min} max={BUBBLE_SCALE.max} step={BUBBLE_SCALE.step} value={h.pro.bubbleScale} onChange={e => h.updatePro({ bubbleScale: Number(e.target.value) })} aria-label="Bubble size" className="w-36 accent-current" /></label>}
-    <label className={row}>Min bubble size (USDT)<input type="number" min={0} step={1000} value={h.minBubble} onChange={e => h.setMinBubble(Math.max(0, Number(e.target.value) || 0))} aria-label="Minimum bubble size" className={input} /></label>
-    <div className={row}>Bubble volume unit{pick<'USDT' | 'BTC'>('Bubble volume unit', ['USDT', 'BTC'], h.unit, h.selectUnit, u => u === 'USDT' ? u : h.coinLabel)}</div>
-    <div className={head}>Wall lines</div>
-    <label className={row}><span className="flex items-center gap-1">Wall lines<span title={WALL_INFO} aria-label={WALL_INFO} role="img" data-testid="wall-info" className="cursor-help"><Info className="size-3" /></span></span><Switch aria-label="Toggle wall lines" checked={h.walls.on} onCheckedChange={v => h.updateWalls({ on: v })} className={sw} /></label>
-    <div className={row}>Size{pick<number>('Wall size percentile', WALL_PERCENTILES, h.walls.percentile, v => h.updateWalls({ percentile: v }), v => `Top ${v}%`)}</div>
-    <div className={row}>Minimum time{pick<number>('Wall minimum time', WALL_MIN_TIMES, h.walls.minMs, v => h.updateWalls({ minMs: v }), v => wallAge(v))}</div>
-    <div className={row}>Fade after{pick<number>('Wall fade time', WALL_FADES, h.walls.fadeMs, v => h.updateWalls({ fadeMs: v }), v => wallAge(v).replace(' 0m', ''))}</div>
-    <label className={row}>Show pulled walls<Switch aria-label="Show pulled walls" checked={h.walls.showPulled} onCheckedChange={v => h.updateWalls({ showPulled: v })} className={sw} /></label>
-    <label className={row}>Show broken walls<Switch aria-label="Show broken walls" checked={h.walls.showBroken} onCheckedChange={v => h.updateWalls({ showBroken: v })} className={sw} /></label>
-    <div className={head}>Time & Sales</div>
-    <label className={row}>Show only above (USDT)<input type="number" min={0} step={1000} value={h.pro.tapeMin} onChange={e => h.updatePro({ tapeMin: Math.max(0, Number(e.target.value) || 0) })} aria-label="Time and sales minimum size" className={input} /></label>
-    {mobile && <><div className={head}>Phone panels</div>
-      {([['ladder', 'Book'], ['panels', 'Panels'], ['tape', 'Time & Sales']] as const).map(([k, label]) => <label key={k} className={row}>{label}<Switch aria-label={`Show ${label}`} checked={h.mob[k]} onCheckedChange={v => h.setMob({ ...h.mob, [k]: v })} className={sw} /></label>)}</>}
-    <div className={head}>Panels, markers & alerts</div>
-    <HeatmapProPanel mobile={mobile} pro={h.pro} update={h.updatePro} alerts={h.alerts} updateAlerts={h.updateAlerts} recordedNote={false} signedIn={h.signedIn} />
+    {slider('Contrast', h.intensity, h.intensity.toFixed(1), { min: .2, max: 3, step: .1 }, h.setIntensity)}
+    <div className={head}>On the heatmap</div>
+    {toggle('Candles', h.pro.candles, v => h.updatePro({ candles: v }))}
+    {toggle('Trade bubbles', h.bubblesOn, h.setBubblesOn)}
+    {h.bubblesOn && <div className="ml-1 border-l border-t-border pl-3">
+      {slider('Bubble size', h.pro.bubbleScale, `${Math.round(h.pro.bubbleScale * 100)}%`, BUBBLE_SCALE, v => h.updatePro({ bubbleScale: v }))}
+      {amount('Smallest trade shown (USDT)', h.minBubble, 1000, h.setMinBubble)}
+    </div>}
+    <label className={row}><span className="flex items-center gap-1">Wall lines<span title={WALL_INFO} aria-label={WALL_INFO} role="img" data-testid="wall-info" className="cursor-help"><Info className="size-3" /></span></span><Switch aria-label="Wall lines" checked={h.walls.on} onCheckedChange={v => h.updateWalls({ on: v })} className={sw} /></label>
+    {toggle('Order sizes on the side', ladder, setLadder)}
+    {toggle('Volume bars', h.pro.volume, v => h.updatePro({ volume: v }))}
+    <div className={head}>Alerts</div>
+    {EDIT_ALERTS.map(k => <div key={k}>{toggle(ALERT_LABEL[k], h.alerts[k], v => h.updateAlerts({ [k]: v }))}</div>)}
+    {alerting && <div className="ml-1 border-l border-t-border pl-3">
+      {amount('Wall size (USDT)', h.alerts.wallSize, 500000, v => h.updateAlerts({ wallSize: v }))}
+      {h.alerts.nearWall && amount('Near means within (%)', h.alerts.nearPct, .05, v => h.updateAlerts({ nearPct: v }))}
+      {toggle('Browser notifications', h.alerts.browser, v => void askBrowser(v, h.updateAlerts))}
+      {!h.walls.on && <p className="text-t-warning">Alerts need Wall lines on.</p>}
+      <p className="text-t-muted">The same wall alerts once in 5 minutes at most.{!h.signedIn && ' Sign in to keep them with your account.'}</p>
+    </div>}
   </div>;
 }
 

@@ -8,6 +8,7 @@ export const alertsKey = (userId: string | null) => `depthlens.heatmap.alerts:${
 export function restoreAlerts(raw: string | null): AlertSettings {
   try { const v = raw ? JSON.parse(raw) as Partial<AlertSettings> : {}; const o = { ...DEFAULT_ALERTS };
     for (const k of Object.keys(o) as (keyof AlertSettings)[]) if (typeof v[k] === typeof o[k]) (o as Record<string, unknown>)[k] = v[k];
+    o.iceberg = o.absorption = false; // no longer offered in the Edit menu, so an old save can't keep one ringing
     return o; } catch { return { ...DEFAULT_ALERTS }; }
 }
 export class AlertGate {

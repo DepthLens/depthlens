@@ -68,10 +68,7 @@ describe('candles', () => {
     const list = heatCandles([past(0, bar), past(1, bar), past(2, bar)], 0, 60);
     expect(list).toHaveLength(1); expect(list[0]).toMatchObject({ open: 100, high: 104, low: 98, close: 101 });
   });
-  it('picks a readable width by itself and never splits a one-minute bar', () => {
-    expect(heatCandleSeconds(0, 1, 5000, true)).toBe(60);
-    expect(heatCandleSeconds(5, 1, 1000, true)).toBeGreaterThanOrEqual(60);
-  });
+  it('never splits a one-minute bar', () => { expect(heatCandleSeconds(5, 1, 1000)).toBe(60); });
   it('keeps a see-through middle inside the white outline', () => { const s = candleSizes(12); expect(s.body - 2 * s.line).toBeGreaterThan(2); });
   it('volume bars use the candle volume, coloured by who led', () => {
     expect(volumeBars([past(0, bar), past(1, bar)], 0, 60)[0]).toMatchObject({ buy: 4000, sell: 2000, total: 6000 });

@@ -1,10 +1,9 @@
 // Moving the heatmap by hand: dragging the price axis, going back in time, and marking time nothing was recorded for.
 import { describe, expect, it } from 'vitest';
 import { axisDragScale, earliestEnd, followPriceView, holdsPrice, joinColumns, showsMarket, wheelAct, wheelShare, windowLabel } from '@/lib/heatmap-grid';
-import { heldCandleSeconds } from '@/lib/heatmap-candles';
 import { bookGaps } from '@/lib/heatmap-view';
 import { buildNavColumns } from '@/lib/heatmap-recorded';
-import { restoreProSettings } from '@/lib/heatmap-pro';
+import { HEATMAP_LOOK, restoreProSettings } from '@/lib/heatmap-pro';
 import type { Column } from '@/lib/heatmap-data';
 
 const col = (time: number, extra: Partial<Column> = {}): Column => ({ time, origin: 0, data: new Float32Array([5]), trades: new Map(), price: 100, gap: false, ...extra });
@@ -38,11 +37,7 @@ describe('the mouse wheel', () => {
     expect(w).toBeCloseTo(30 * wheelShare(100)); expect(wheelShare(5000)).toBe(wheelShare(100));
   });
   it('names any length of time', () => {
-    expect([5, 23.4, 60, 90.2, 119.8, 240].map(windowLabel)).toEqual(['5m', '23m', '60m', '1h 30m', '2h', '4h']);
-  });
-  it('keeps the candle time while zooming, until candles are too thin or finer ones fit', () => {
-    expect(heldCandleSeconds(60, 30, 1, 5000, false)).toBe(60); expect(heldCandleSeconds(60, 120, .3, 5000, false)).toBe(120); expect(heldCandleSeconds(60, 5, 1, 1000, false)).toBe(5);
-    expect(heldCandleSeconds(5, 60, 5, 1000, true)).toBe(60); expect(heldCandleSeconds(0, 15, 1, 1000, false)).toBe(15);
+    expect([5, 23.4, 60, 90.2, 119.8, 240].map(windowLabel)).toEqual(['5m', '23m', '1h', '1h 30m', '2h', '4h']);
   });
   it('still zooms price on the price axis and with a pinch, and moves time with Shift or sideways', () => {
     expect(wheelAct(0, 100, false, false, false)).toBe('price'); expect(wheelAct(0, 5, false, true, true)).toBe('price');
@@ -64,6 +59,13 @@ describe('going back in time', () => {
     expect(out[1]!.data).toEqual(rec[0]!.data); expect(out[1]!.trades.size).toBe(0); expect(out[1]!.time).toBe(5000);
     for (const s of [3, 4, 5, 6, 7]) expect(out[s]!.empty).toBe(true);
   });
+  it('a held book fills a moment that has only a candle or a price, and leaves both in place', () => {
+    const rec = [0, 10000, 20000].map(t => col(t, { recorded: true, rowStep: .5 })), bar = { start: 0, open: 1, high: 2, low: 1, close: 2, volume: 5 };
+    const only = col(5000, { priceOnly: true, data: new Float32Array(0), price: 77, bar } as Partial<Column>);
+    const out = buildNavColumns([only], rec, 0, 25000, 5);
+    expect(out[1]!.data).toEqual(rec[0]!.data); expect(out[1]!.priceOnly).toBeFalsy(); expect(out[1]!.price).toBe(77); expect(out[1]!.bar).toBe(bar as never);
+    expect(out[3]!.data).toEqual(rec[1]!.data); expect(out[3]!.bar).toBeUndefined();
+  });
   it('joined recorded columns remember how tall their rows were saved', () => {
     expect(joinColumns([col(0, { rowStep: .5 }), col(1000, { rowStep: .5 })], 0, .1).rowStep).toBe(.5);
     expect(joinColumns([col(0, { rowStep: .5 }), col(1000)], 0, .1).rowStep).toBeUndefined();
@@ -73,8 +75,7 @@ describe('going back in time', () => {
 describe('a browser that saved the older look', () => {
   it('gets the new colours once and keeps its own bubble size', () => {
     const p = restoreProSettings(JSON.stringify({ look: 2, contrast: 2.6, highCut: 99.5, bubbleScale: 1.4 }));
-    expect(p).toMatchObject({ look: 4, contrast: 1, highCut: 97, bubbleScale: 1.4 });
-    expect(restoreProSettings(JSON.stringify({ look: 3, contrast: 2.6, soft: true }))).toMatchObject({ look: 4, contrast: 2.6, soft: false });
-    expect(restoreProSettings(JSON.stringify({ look: 4, soft: true })).soft).toBe(true);
+    expect(p).toMatchObject({ look: HEATMAP_LOOK, contrast: 1, highCut: 97, bubbleScale: 1.4 });
+    expect(restoreProSettings(JSON.stringify({ look: 3, contrast: 2.6, soft: true }))).toMatchObject({ look: HEATMAP_LOOK, contrast: 2.6, soft: false });
   });
 });

@@ -275,10 +275,13 @@ export function buildNavColumns(live: readonly Column[], recorded: readonly Colu
     const time = start + s * step, c = bySlot.get(s);
     out.push(c ? { ...c, time } : { time, origin: 0, data: new Float32Array(0), trades: new Map(), price: NaN, gap: false, empty: true });
   }
-  // A recording slower than the slots (gold's book is saved every ten seconds) holds each book until its next one.
+  // A recording slower than the slots (gold's book is saved every ten seconds) holds each book until its next one; so does a live book where the recording takes over.
   if (step > 1000 && step < 10000) for (let s = 1; s < out.length; s++) {
     const cur = out[s]!, prev = out[s - 1]!;
-    if (!isBook(cur) && !Number.isFinite(cur.price) && prev.recorded && isBook(prev) && isBook(out[s + 1])) out[s] = { ...prev, time: cur.time, trades: new Map() };
+    if (isBook(cur) || !isBook(prev) || !isBook(out[s + 1]) || (!prev.recorded && !out[s + 1]!.recorded)) continue;
+    // A candle or trades of that moment stay: only the book is the held one.
+    const { bar: _bar, pricePath: _path, ...held } = prev;
+    out[s] = { ...held, time: cur.time, trades: cur.trades, ...(cur.bar ? { bar: cur.bar } : {}), ...(cur.pricePath ? { pricePath: cur.pricePath } : {}), ...(Number.isFinite(cur.price) ? { price: cur.price } : {}) };
   }
   // One-second holes right next to live book columns are sampling jitter, not missing history.
   if (step === 1000) for (let s = 1; s < out.length; s++) {

@@ -3,21 +3,17 @@
 import type { WallSettings } from '@/lib/heatmap-walls';
 import type { ProSettings } from '@/lib/heatmap-pro';
 import type { AlertSettings } from '@/lib/heatmap-alerts';
-import type { HeatmapUnit } from '@/lib/terminal-state';
 
-export type HeatmapMob = { ladder: boolean; panels: boolean; tape: boolean };
 export type HeatmapEditBridge = {
   intensity: number; setIntensity: (v: number) => void;
-  windowMin: number; setWindowMin: (v: number) => void; windows: number[];
-  grouping: number; setGrouping: (v: number) => void; groupings: readonly number[];
   minBubble: number; setMinBubble: (v: number) => void;
   bubblesOn: boolean; setBubblesOn: (v: boolean) => void;
-  unit: HeatmapUnit; selectUnit: (u: HeatmapUnit) => void; coinLabel: string;
   walls: WallSettings; updateWalls: (p: Partial<WallSettings>) => void;
   pro: ProSettings; updatePro: (p: Partial<ProSettings>) => void;
   alerts: AlertSettings; updateAlerts: (p: Partial<AlertSettings>) => void;
-  mob: HeatmapMob; setMob: (m: HeatmapMob) => void;
-  retentionText: string; historyText: string | null; recordedNote: boolean; signedIn: boolean;
+  /** Phones have the order sizes on the side off until asked for: they take a third of the picture. */
+  phoneLadder: boolean; setPhoneLadder: (v: boolean) => void;
+  retentionText: string; recordedNote: boolean; signedIn: boolean;
   reset: () => void;
 };
 

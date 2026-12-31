@@ -2,7 +2,6 @@
 // lower-panel series (volume, CVD, imbalance) and saved settings. No sockets, no React.
 import { percentile, type Column } from './heatmap-data';
 import { HEAT_CANDLE_SECS } from './heatmap-candles';
-import { REST_TIMES } from './heatmap-rest';
 
 export type ProSettings = {
   look: number; contrast: number; soft: boolean; candles: boolean; candleSec: number;
@@ -12,7 +11,7 @@ export type ProSettings = {
   pulled: boolean; iceberg: boolean; absorption: boolean; bubbleText: number; bubbleScale: number;
 };
 /** Raised when the heatmap's standard look changes, so a browser that saved the older look gets the new one once. */
-export const HEATMAP_LOOK = 4;
+export const HEATMAP_LOOK = 5;
 export const DEFAULT_PRO: ProSettings = {
   look: HEATMAP_LOOK, contrast: 1, soft: false, candles: true, candleSec: 60,
   lowCut: 5, highCut: 97, minRow: 0, restSec: 0, autoFit: true,
@@ -22,10 +21,14 @@ export const DEFAULT_PRO: ProSettings = {
 };
 /** How far the trader can shrink or grow the trade bubbles; 1 is the standard size. */
 export const BUBBLE_SCALE = { min: .5, max: 2, step: .1 } as const;
-const LOOK_KEYS = ['contrast', 'soft', 'candles', 'candleSec', 'lowCut', 'highCut', 'autoFit', 'ladder', 'svp', 'volume', 'cvd', 'imbalance', 'pulled', 'iceberg', 'absorption'] as const;
+const LOOK_KEYS = ['contrast', 'candles', 'candleSec', 'ladder', 'volume'] as const;
+/** Settings the Edit menu no longer offers (Dec 31): they always have their standard value, so a filter somebody once set can't
+ *  stay on with no way to switch it off. To bring one back, take it off this list and put its row back in the menu. */
+export const FIXED_KEYS = [
+  'soft', 'lowCut', 'highCut', 'minRow', 'restSec', 'autoFit', 'svp', 'tapeMin', 'tapeBig', 'cvd', 'imbalance', 'cvdSession', 'imbPct',
+  'pulled', 'iceberg', 'absorption', 'bubbleText',
+] as const satisfies readonly (keyof ProSettings)[];
 export const HEATMAP_PRO_KEY = 'depthlens.heatmap.pro';
-export const IMB_PCTS = [0.05, 0.1, 0.25, 0.5] as const;
-export const DEPTH_NOTE = 'Depth is limited to what the exchange provides (about 1000 price levels). Markers show order-book behaviour; they are context, not signals.';
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
 export function restoreProSettings(raw: string | null): ProSettings {
@@ -36,14 +39,13 @@ export function restoreProSettings(raw: string | null): ProSettings {
       const d = DEFAULT_PRO[k], x = v[k];
       if (typeof x === typeof d && (typeof x !== 'number' || Number.isFinite(x))) (out as Record<string, unknown>)[k] = x;
     }
-    if (v.look !== HEATMAP_LOOK) for (const k of v.look === 3 ? ['soft'] as const : LOOK_KEYS) (out as Record<string, unknown>)[k] = DEFAULT_PRO[k];
+    // Contrast has been the trader's own since look 3; the rest starts again once with the new standard.
+    if (v.look !== HEATMAP_LOOK) for (const k of LOOK_KEYS) if (k !== 'contrast' || (v.look !== 3 && v.look !== 4)) (out as Record<string, unknown>)[k] = DEFAULT_PRO[k];
+    for (const k of FIXED_KEYS) (out as Record<string, unknown>)[k] = DEFAULT_PRO[k];
     out.look = HEATMAP_LOOK;
     if (!(HEAT_CANDLE_SECS as readonly number[]).includes(out.candleSec)) out.candleSec = DEFAULT_PRO.candleSec;
-    if (!(REST_TIMES as readonly number[]).includes(out.restSec)) out.restSec = DEFAULT_PRO.restSec;
-    out.minRow = Math.max(0, out.minRow);
     out.contrast = clamp(out.contrast, 0.2, 3); out.bubbleScale = clamp(out.bubbleScale, BUBBLE_SCALE.min, BUBBLE_SCALE.max);
-    out.lowCut = clamp(out.lowCut, 0, 50); out.highCut = clamp(out.highCut, 80, 99.9);
-    out.panelH = clamp(out.panelH, 60, 400); out.imbPct = clamp(out.imbPct, 0.05, 0.5);
+    out.panelH = clamp(out.panelH, 60, 400);
     return out;
   } catch { return { ...DEFAULT_PRO }; }
 }

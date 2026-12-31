@@ -38,6 +38,8 @@ export function inRows(col: Column, bucket: number, q: number): Column {
 export const HOLE_MAX_MS = 30 * 60000;
 /** An order seen at the same price before and after, where the recording in between doesn't reach, is drawn this strong. */
 export const HOLE_SHOWN = .85;
+/** Shorter than the recording can tell (one book in ten seconds, up to half a minute late). */
+export const BLINK_MS = 30000;
 /** Orders only the live book reaches come up over this long, and from this strength, beside a stretch that has only the recording. */
 export const EDGE_MS = 10 * 60000, EDGE_LEAST = .12;
 const EDGE_STEPS = 16;
@@ -68,7 +70,7 @@ export class OnePicture {
       if (!isLive(cols[i])) continue;
       const last = runs[runs.length - 1];
       if (last && (last.to === i - 1 || cols[i]!.time - cols[last.to]!.time <= HOLE_MAX_MS)) {
-        for (let k = last.to + 1; k < i; k++) { const c = cols[k]!; if (isBook(c) && c.cover) { const col = this.hole(c, cols[last.to]!, cols[i]!, bucket); if (col !== c) put(k, col); } }
+        for (let k = last.to + 1; k < i; k++) { const c = cols[k]!; if (isBook(c) && c.cover) { const col = this.hole(c, cols[last.to]!, cols[i]!, bucket); if (col !== c) put(k, col); } else if (!isBook(c) && cols[i]!.time - cols[last.to]!.time <= BLINK_MS) put(k, this.blink(c, cols[last.to]!, cols[i]!)); }
         last.to = i;
       } else runs.push({ from: i, to: i });
     }
@@ -101,6 +103,15 @@ export class OnePicture {
     const col = data ? { ...c, data, dim: dim! } : c;
     this.kept.set(c, { a: a.data, b: b.data, s: 0, col });
     return col;
+  }
+
+  /** A few seconds without a book (the page was opened again, a reconnect), shorter than the recording can fill: only what
+   *  stood at the same price before and after them. */
+  private blink(c: Column, a: Column, b: Column): Column {
+    const data = new Float32Array(a.data.length);
+    for (let i = 0; i < data.length; i++) data[i] = Math.min(a.data[i]!, b.data[a.origin + i - b.origin] ?? 0);
+    const { empty: _e, priceOnly: _p, ...rest } = c;
+    return { ...rest, ...(a.rowStep ? { rowStep: a.rowStep } : {}), gap: false, origin: a.origin, data, dim: new Float32Array(data.length).fill(HOLE_SHOWN) };
   }
 
   private edge(c: Column, cover: Cover, s: number, bucket: number): Column {
