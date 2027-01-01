@@ -45,7 +45,7 @@ describe('two books in one picture', () => {
   });
   it('joins one-minute candles: price from the first exchange, volume from both', () => {
     const bar = { start: T, open: 1, high: 3, low: 1, close: 2, volume: 10, buy: 4 };
-    expect(joinBars([bar], [{ start: T, open: 9, high: 9, low: 5, close: 5, volume: 6 }])).toEqual([{ ...bar, volume: 16, buy: 4 }]); expect(joinBars([bar], [])).toEqual([bar]); expect(joinBars([], [bar])).toEqual([bar]);
+    expect(joinBars([bar], [{ start: T, open: 9, high: 9, low: 5, close: 5, volume: 6, buy: null }])).toEqual([{ ...bar, volume: 16, buy: 4 }]); expect(joinBars([bar], [])).toEqual([bar]); expect(joinBars([], [bar])).toEqual([bar]);
   });
 });
 

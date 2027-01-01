@@ -123,7 +123,7 @@ describe('fillGaps', () => {
   });
   it('does not insert recorded columns next to live book columns (1 s timer jitter)', () => {
     const at = [0, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000];
-    const { cols, filled } = fillGaps(at.map(col), [col(0)], 0, 9000);
+    const { cols, filled } = fillGaps(at.map(t => col(t)), [col(0)], 0, 9000);
     expect(filled).toBe(0);
     expect(cols.map(c => c.time)).toEqual(at);
   });
