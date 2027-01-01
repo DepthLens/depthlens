@@ -370,6 +370,57 @@ export type Database = {
         Returns: Json
       }
       redeem_beta_code: { Args: { _code: string }; Returns: boolean }
+      xau_begin: {
+        Args: { p_day?: string; p_job: string; p_token: string }
+        Returns: Json
+      }
+      xau_history: {
+        Args: {
+          p_every?: number
+          p_from: string
+          p_limit?: number
+          p_offset?: number
+          p_to: string
+        }
+        Returns: Json
+      }
+      xau_history_for: {
+        Args: {
+          p_every?: number
+          p_ex: string
+          p_from: string
+          p_limit?: number
+          p_offset?: number
+          p_to: string
+        }
+        Returns: Json
+      }
+      xau_history_status: { Args: Record<PropertyKey, never>; Returns: Json }
+      xau_save: {
+        Args: {
+          p_backoff?: number
+          p_books: Json
+          p_cursor: Json
+          p_done?: boolean
+          p_error?: string
+          p_ex: string
+          p_gaps: Json
+          p_lease: string
+          p_trades: Json
+        }
+        Returns: boolean
+      }
+      xau_save_bars: {
+        Args: {
+          p_bars: Json
+          p_day?: string
+          p_ex: string
+          p_note?: string
+          p_slots?: Json
+        }
+        Returns: undefined
+      }
+      xau_save_probe: { Args: { p: Json }; Returns: undefined }
     }
     Enums: {
       app_role: "admin" | "user"
